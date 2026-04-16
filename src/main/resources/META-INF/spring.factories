@@ -1,0 +1,2 @@
+org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
+study.niming.config.center.autoconfigure.ConfigCenterAutoConfiguration
