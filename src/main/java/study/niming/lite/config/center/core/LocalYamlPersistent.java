@@ -1,0 +1,207 @@
+package study.niming.lite.config.center.core;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.yaml.snakeyaml.DumperOptions;
+import org.yaml.snakeyaml.Yaml;
+import study.niming.lite.config.center.api.ConfigPersistent;
+
+import java.io.FileWriter;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+
+/**
+ * 本地 YAML 降级缓存实现。
+ * <p>
+ * 普通配置与加密配置分开存储：
+ * <ul>
+ *   <li>普通配置：{@code {cacheDir}/config-plain.yml}（明文）</li>
+ *   <li>加密配置：{@code {cacheDir}/config-secure.yml}（密文，不解密存储）</li>
+ * </ul>
+ * order = 100，优先级低于 Redis，高于 custom（默认）。
+ * <p>
+ * 并发安全：读写操作均通过 {@link ReadWriteLock} 保护，允许多读单写。
+ * <p>
+ * 写文件原子性：采用"写临时文件 + {@link StandardCopyOption#ATOMIC_MOVE} rename"策略，
+ * 进程崩溃时不会产生损坏的缓存文件，保证降级缓存始终可读。
+ */
+public class LocalYamlPersistent implements ConfigPersistent {
+
+    private static final Logger log = LoggerFactory.getLogger(LocalYamlPersistent.class);
+
+    private static final String PLAIN_FILE  = "config-plain.yml";
+    private static final String SECURE_FILE = "config-secure.yml";
+    private static final int ORDER = 100;
+
+    private final Path cacheDir;
+
+    /**
+     * 读写锁：保护 YAML 文件的并发读写。
+     * 允许多个线程同时读，写操作独占。
+     */
+    private final ReadWriteLock lock = new ReentrantReadWriteLock();
+
+    public LocalYamlPersistent(String cacheDir) {
+        this.cacheDir = Paths.get(cacheDir);
+        ensureCacheDir();
+    }
+
+    @Override
+    public String load(String namespace, String key) {
+        // 先尝试加密缓存，再尝试明文缓存
+        String value = loadFromFile(SECURE_FILE, namespace, key);
+        if (value != null) {
+            return value;
+        }
+        return loadFromFile(PLAIN_FILE, namespace, key);
+    }
+
+    @Override
+    public void save(String namespace, String key, String value) {
+        // 根据值是否为密文格式决定存入哪个文件
+        String fileName = study.niming.lite.config.center.security.AesSecureTool.isCipherText(value)
+                ? SECURE_FILE : PLAIN_FILE;
+        saveToFile(fileName, namespace, key, value);
+    }
+
+    @Override
+    public void delete(String namespace, String key) {
+        deleteFromFile(PLAIN_FILE, namespace, key);
+        deleteFromFile(SECURE_FILE, namespace, key);
+    }
+
+    @Override
+    public int order() {
+        return ORDER;
+    }
+
+    // ── 内部实现 ──────────────────────────────────────────────────────────────
+
+    @SuppressWarnings("unchecked")
+    private String loadFromFile(String fileName, String namespace, String key) {
+        Path filePath = cacheDir.resolve(fileName);
+        lock.readLock().lock();
+        try {
+            if (!Files.exists(filePath)) {
+                return null;
+            }
+            try (InputStream is = Files.newInputStream(filePath)) {
+                Yaml yaml = new Yaml();
+                Map<String, Object> data = yaml.load(is);
+                if (data == null) return null;
+                Map<String, Object> nsMap = (Map<String, Object>) data.get(namespace);
+                if (nsMap == null) return null;
+                Object value = nsMap.get(key);
+                return value != null ? String.valueOf(value) : null;
+            } catch (IOException e) {
+                log.warn("读取本地缓存文件失败: {}", filePath, e);
+                return null;
+            }
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void saveToFile(String fileName, String namespace, String key, String value) {
+        Path filePath = cacheDir.resolve(fileName);
+        // 临时文件与目标文件在同一目录，保证 ATOMIC_MOVE 可用
+        Path tmpPath = cacheDir.resolve(fileName + ".tmp");
+
+        lock.writeLock().lock();
+        try {
+            Map<String, Object> data = new LinkedHashMap<>();
+
+            // 读取已有内容
+            if (Files.exists(filePath)) {
+                try (InputStream is = Files.newInputStream(filePath)) {
+                    Yaml yaml = new Yaml();
+                    Map<String, Object> existing = yaml.load(is);
+                    if (existing != null) {
+                        data.putAll(existing);
+                    }
+                } catch (IOException e) {
+                    log.warn("读取本地缓存文件失败，将覆盖: {}", filePath, e);
+                }
+            }
+
+            // 更新值
+            Map<String, Object> nsMap = (Map<String, Object>) data.computeIfAbsent(
+                    namespace, k -> new LinkedHashMap<>());
+            nsMap.put(key, value);
+
+            // 先写临时文件，再原子 rename，防止写入中途崩溃产生损坏文件
+            DumperOptions options = new DumperOptions();
+            options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
+            Yaml yaml = new Yaml(options);
+            try (FileWriter writer = new FileWriter(tmpPath.toFile())) {
+                yaml.dump(data, writer);
+            }
+            // ATOMIC_MOVE：要么旧文件完整，要么新文件完整，不存在中间状态
+            Files.move(tmpPath, filePath, StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            log.error("写入本地缓存文件失败: {}", filePath, e);
+            // 清理可能残留的临时文件
+            try { Files.deleteIfExists(tmpPath); } catch (IOException ignored) { }
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void deleteFromFile(String fileName, String namespace, String key) {
+        Path filePath = cacheDir.resolve(fileName);
+        Path tmpPath = cacheDir.resolve(fileName + ".tmp");
+
+        lock.writeLock().lock();
+        try {
+            if (!Files.exists(filePath)) return;
+
+            Map<String, Object> data;
+            try (InputStream is = Files.newInputStream(filePath)) {
+                Yaml yaml = new Yaml();
+                data = yaml.load(is);
+            } catch (IOException e) {
+                log.warn("删除本地缓存条目时读取文件失败: {} key={}", filePath, key, e);
+                return;
+            }
+
+            if (data == null) return;
+            Map<String, Object> nsMap = (Map<String, Object>) data.get(namespace);
+            if (nsMap != null) {
+                nsMap.remove(key);
+            }
+
+            DumperOptions options = new DumperOptions();
+            options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
+            Yaml writeYaml = new Yaml(options);
+            try (FileWriter writer = new FileWriter(tmpPath.toFile())) {
+                writeYaml.dump(data, writer);
+            }
+            Files.move(tmpPath, filePath, StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            log.warn("删除本地缓存条目失败: {} key={}", filePath, key, e);
+            try { Files.deleteIfExists(tmpPath); } catch (IOException ignored) { }
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    private void ensureCacheDir() {
+        try {
+            Files.createDirectories(cacheDir);
+        } catch (IOException e) {
+            log.warn("创建本地缓存目录失败: {}", cacheDir, e);
+        }
+    }
+}
