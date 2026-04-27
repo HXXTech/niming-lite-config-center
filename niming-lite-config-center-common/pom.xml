@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+         http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>study.niming</groupId>
+        <artifactId>niming-lite-config-center-parent</artifactId>
+        <version>1.3.5</version>
+    </parent>
+
+    <artifactId>niming-lite-config-center-common</artifactId>
+    <packaging>jar</packaging>
+
+    <name>niming-lite-config-center-common</name>
+    <description>配置中心公共模型：ConfigMeta、DataType 等跨模块共享的 POJO 与枚举，无 Spring 强依赖</description>
+
+    <dependencies>
+        <!-- JSON 序列化（ConfigMeta 使用 Jackson 注解） -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+
+        <!-- 日志（provided，由宿主工程提供） -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- 测试 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

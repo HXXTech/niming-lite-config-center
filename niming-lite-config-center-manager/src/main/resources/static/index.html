@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>配置中心管理后台</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f6fa; color: #333; }
+
+        /* Header */
+        .header { background: #2c3e50; color: #fff; padding: 16px 24px; display: flex; align-items: center; justify-content: space-between; }
+        .header h1 { font-size: 20px; font-weight: 600; }
+        .header .status { font-size: 13px; padding: 4px 10px; border-radius: 12px; background: #27ae60; }
+        .header .status.down { background: #e74c3c; }
+
+        /* Layout */
+        .container { max-width: 1200px; margin: 24px auto; padding: 0 16px; }
+        .card { background: #fff; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.08); margin-bottom: 20px; }
+        .card-header { padding: 16px 20px; border-bottom: 1px solid #eee; font-weight: 600; font-size: 15px; display: flex; align-items: center; justify-content: space-between; }
+        .card-body { padding: 20px; }
+
+        /* Context bar */
+        .context-bar { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+        .ctx-item { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+        .ctx-label { color: #888; white-space: nowrap; }
+        .ctx-value { font-weight: 600; color: #2c3e50; min-width: 80px; }
+        .ctx-actions { display: flex; gap: 8px; margin-left: auto; }
+        .info-row { display: flex; gap: 24px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid #f0f0f0; margin-top: 12px; }
+        .info-item { font-size: 13px; color: #666; }
+        .info-item span { color: #333; font-weight: 500; }
+
+        /* Toolbar */
+        .toolbar { display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; align-items: center; }
+        input[type=text], input[type=password], textarea, select {
+            border: 1px solid #ddd; border-radius: 6px; padding: 8px 12px; font-size: 14px; outline: none; transition: border .2s;
+        }
+        input[type=text]:focus, textarea:focus, select:focus { border-color: #3498db; }
+        .input-key { width: 220px; }
+        .input-value { width: 360px; }
+        textarea { width: 100%; min-height: 80px; resize: vertical; }
+
+        /* Buttons */
+        button { padding: 8px 16px; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: 500; transition: opacity .2s; }
+        button:hover { opacity: .85; }
+        .btn-primary { background: #3498db; color: #fff; }
+        .btn-success { background: #27ae60; color: #fff; }
+        .btn-danger  { background: #e74c3c; color: #fff; }
+        .btn-warning { background: #f39c12; color: #fff; }
+        .btn-info    { background: #8e44ad; color: #fff; }
+        .btn-default { background: #ecf0f1; color: #555; }
+        .btn-sm { padding: 5px 10px; font-size: 13px; }
+
+        /* Table */
+        table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        th { background: #f8f9fa; padding: 10px 14px; text-align: left; font-weight: 600; border-bottom: 2px solid #eee; white-space: nowrap; }
+        td { padding: 10px 14px; border-bottom: 1px solid #f0f0f0; word-break: break-all; vertical-align: top; }
+        tr:hover td { background: #fafbfc; }
+        .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 500; }
+        .badge-plain     { background: #e8f5e9; color: #2e7d32; }
+        .badge-encrypted { background: #fff3e0; color: #e65100; }
+        .badge-type      { background: #e3f2fd; color: #1565c0; }
+        .meta-desc { font-size: 12px; color: #999; margin-top: 3px; }
+        .meta-version { font-size: 11px; color: #bbb; }
+
+        /* Toast */
+        .toast { position: fixed; top: 20px; right: 20px; padding: 12px 20px; border-radius: 8px; color: #fff; font-size: 14px; z-index: 9999; opacity: 0; transition: opacity .3s; pointer-events: none; }
+        .toast.show { opacity: 1; }
+        .toast.success { background: #27ae60; }
+        .toast.error   { background: #e74c3c; }
+        .toast.info    { background: #3498db; }
+
+        /* Modal */
+        .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 1000; align-items: center; justify-content: center; }
+        .modal-overlay.show { display: flex; }
+        .modal { background: #fff; border-radius: 10px; padding: 24px; width: 520px; max-width: 95vw; }
+        .modal h3 { margin-bottom: 16px; font-size: 16px; }
+        .modal .form-row { margin-bottom: 14px; }
+        .modal label { display: block; font-size: 13px; color: #666; margin-bottom: 6px; }
+        .modal input, .modal textarea, .modal select { width: 100%; }
+        .modal .actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
+        .form-row-inline { display: flex; gap: 12px; }
+        .form-row-inline .form-row { flex: 1; }
+
+        /* Encrypt */
+        .section-title { font-size: 13px; color: #888; margin-bottom: 10px; }
+        .encrypt-result { background: #f8f9fa; border: 1px solid #eee; border-radius: 6px; padding: 12px; font-family: monospace; font-size: 13px; word-break: break-all; margin-top: 10px; min-height: 40px; }
+
+        /* Decrypt modal */
+        .plaintext-box { background: #f0fdf4; border: 1px solid #86efac; border-radius: 6px; padding: 14px 16px; font-family: monospace; font-size: 14px; word-break: break-all; white-space: pre-wrap; min-height: 48px; color: #166534; }
+        .ciphertext-box { background: #f8f9fa; border: 1px solid #eee; border-radius: 6px; padding: 10px 14px; font-family: monospace; font-size: 12px; word-break: break-all; color: #888; margin-top: 10px; max-height: 80px; overflow-y: auto; }
+        .decrypt-label { font-size: 12px; color: #888; margin-bottom: 6px; margin-top: 12px; }
+
+        /* Context switch modal */
+        #ctxModal .modal { width: 420px; }
+        #ctxModal .field-row { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+        #ctxModal .field-row label { width: 80px; font-size: 13px; color: #666; flex-shrink: 0; }
+        #ctxModal .field-row input { flex: 1; }
+        .ctx-current { font-size: 12px; color: #aaa; margin-top: 2px; }
+
+        /* Checkbox row */
+        .check-row { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+        .check-row input[type=checkbox] { width: auto; }
+    </style>
+</head>
+<body>
+
+<div class="header">
+    <h1>&#9881;&#65039; 配置中心管理后台</h1>
+    <div id="statusBadge" class="status">检测中...</div>
+</div>
+
+<div class="container">
+
+    <!-- 上下文 & 基本信息 -->
+    <div class="card">
+        <div class="card-body">
+            <div class="context-bar">
+                <div class="ctx-item">
+                    <span class="ctx-label">Namespace</span>
+                    <span class="ctx-value" id="ctxNamespace">-</span>
+                </div>
+                <div class="ctx-item">
+                    <span class="ctx-label">环境</span>
+                    <span class="ctx-value" id="ctxEnv">-</span>
+                </div>
+                <div class="ctx-actions">
+                    <button class="btn-sm btn-primary" onclick="openCtxModal()">&#9999;&#65039; 切换</button>
+                </div>
+            </div>
+            <div class="info-row">
+                <div class="info-item">Redis: <span id="infoRedis">-</span></div>
+                <div class="info-item">CEK 版本: <span id="infoCek">-</span></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 配置列表 -->
+    <div class="card">
+        <div class="card-header">
+            配置列表
+            <button class="btn-primary btn-sm" onclick="openAddModal()">+ 新增配置</button>
+        </div>
+        <div class="card-body">
+            <div class="toolbar">
+                <input type="text" id="searchInput" class="input-key" placeholder="搜索 Key..." oninput="filterTable()">
+                <button class="btn-primary btn-sm" onclick="loadConfigs()">刷新</button>
+            </div>
+            <table id="configTable">
+                <thead>
+                    <tr>
+                        <th style="width:22%">Key</th>
+                        <th style="width:28%">Value</th>
+                        <th style="width:10%">类型</th>
+                        <th style="width:8%">状态</th>
+                        <th style="width:10%">版本/时间</th>
+                        <th style="width:22%">操作</th>
+                    </tr>
+                </thead>
+                <tbody id="configBody">
+                    <tr><td colspan="6" style="text-align:center;color:#aaa;padding:30px">加载中...</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- 加密工具 -->
+    <div class="card">
+        <div class="card-header">加密工具</div>
+        <div class="card-body">
+            <p class="section-title">输入明文，生成 AES-256 密文（使用当前 CEK 加密）</p>
+            <div class="toolbar">
+                <input type="text" id="encryptInput" class="input-value" placeholder="输入明文...">
+                <button class="btn-warning" onclick="doEncrypt()">加密</button>
+            </div>
+            <div class="encrypt-result" id="encryptResult">密文将显示在这里</div>
+            <button class="btn-sm btn-primary" style="margin-top:8px" onclick="copyEncryptResult()">复制密文</button>
+        </div>
+    </div>
+
+</div>
+
+<!-- 解密查看 Modal -->
+<div class="modal-overlay" id="decryptModal">
+    <div class="modal" style="width:540px">
+        <h3>&#128275; 查看明文 &nbsp;<span style="font-size:13px;color:#888;font-weight:400" id="decryptKey"></span></h3>
+        <div class="decrypt-label" style="margin-top:0">明文</div>
+        <div class="plaintext-box" id="decryptPlaintext"></div>
+        <div class="decrypt-label">密文原文</div>
+        <div class="ciphertext-box" id="decryptCiphertext"></div>
+        <div class="actions">
+            <button class="btn-sm btn-default" onclick="closeDecryptModal()">关闭</button>
+            <button class="btn-sm btn-success" onclick="copyPlaintext()">复制明文</button>
+        </div>
+    </div>
+</div>
+
+<!-- 密文原文 Modal -->
+<div class="modal-overlay" id="ciphertextModal">
+    <div class="modal" style="width:540px">
+        <h3>&#128274; 密文原文 &nbsp;<span style="font-size:13px;color:#888;font-weight:400" id="ciphertextKey"></span></h3>
+        <div class="decrypt-label" style="margin-top:0">存储在 Redis 中的密文字符串</div>
+        <div class="ciphertext-box" id="ciphertextContent" style="max-height:160px;font-size:13px;color:#555"></div>
+        <div class="actions">
+            <button class="btn-sm btn-default" onclick="closeCiphertextModal()">关闭</button>
+            <button class="btn-sm btn-primary" onclick="copyCiphertext()">复制密文</button>
+        </div>
+    </div>
+</div>
+
+<!-- 上下文切换 Modal -->
+<div class="modal-overlay" id="ctxModal">
+    <div class="modal" style="width:420px">
+        <h3>切换 Namespace / 环境</h3>
+        <div class="field-row">
+            <label>Namespace</label>
+            <div style="flex:1">
+                <input type="text" id="ctxInputNamespace" placeholder="例如: my-app">
+                <div class="ctx-current" id="ctxCurrentNamespace"></div>
+            </div>
+        </div>
+        <div class="field-row">
+            <label>环境</label>
+            <div style="flex:1">
+                <input type="text" id="ctxInputEnv" placeholder="例如: prod / staging / test">
+                <div class="ctx-current" id="ctxCurrentEnv"></div>
+            </div>
+        </div>
+        <p style="font-size:12px;color:#aaa;margin-top:4px">留空表示不修改该字段</p>
+        <div class="actions">
+            <button class="btn-sm btn-default" onclick="closeCtxModal()">取消</button>
+            <button class="btn-sm btn-success" onclick="applyContext()">确认切换</button>
+        </div>
+    </div>
+</div>
+
+<!-- 新增/编辑 Modal -->
+<div class="modal-overlay" id="editModal">
+    <div class="modal">
+        <h3 id="modalTitle">新增配置</h3>
+        <div class="form-row">
+            <label>Key（不含 namespace 前缀）</label>
+            <input type="text" id="modalKey" placeholder="例如: app.timeout">
+        </div>
+        <div class="form-row-inline">
+            <div class="form-row">
+                <label>数据类型</label>
+                <select id="modalType">
+                    <option value="STRING">STRING（字符串）</option>
+                    <option value="INTEGER">INTEGER（整数）</option>
+                    <option value="LONG">LONG（长整数）</option>
+                    <option value="BOOLEAN">BOOLEAN（布尔）</option>
+                    <option value="DOUBLE">DOUBLE（双精度）</option>
+                    <option value="FLOAT">FLOAT（单精度）</option>
+                    <option value="JSON">JSON（对象/数组）</option>
+                </select>
+            </div>
+            <div class="form-row">
+                <label>配置说明（可选）</label>
+                <input type="text" id="modalDesc" placeholder="简短描述此配置的用途">
+            </div>
+        </div>
+        <div class="form-row">
+            <label>Value</label>
+            <textarea id="modalValue" placeholder="配置值（明文）"></textarea>
+        </div>
+        <div class="form-row">
+            <div class="check-row">
+                <input type="checkbox" id="modalEncrypt">
+                <label style="margin-bottom:0;color:#333">自动加密（勾选后将对 Value 加密后存储）</label>
+            </div>
+        </div>
+        <div class="actions">
+            <button class="btn-sm btn-default" onclick="closeModal()">取消</button>
+            <button class="btn-sm btn-success" onclick="saveConfig()">保存</button>
+        </div>
+    </div>
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+<script>
+    // allConfigs: Array of ConfigMeta objects from /api/configs
+    let allConfigs = [];
+    let editingKey = null;
+
+    // ── 初始化 ────────────────────────────────────────────────────────────────
+
+    window.onload = function () {
+        checkHealth();
+        loadConfigs();
+        setInterval(checkHealth, 30000);
+    };
+
+    // ── 健康检查 ──────────────────────────────────────────────────────────────
+
+    async function checkHealth() {
+        try {
+            const res = await fetch('/api/health');
+            const json = await res.json();
+            const badge = document.getElementById('statusBadge');
+            if (json.data && json.data.status === 'UP') {
+                badge.textContent = '● 正常';
+                badge.className = 'status';
+                document.getElementById('infoRedis').textContent = json.data.redis || '-';
+                document.getElementById('infoCek').textContent   = json.data.cekVersion || '-';
+                document.getElementById('ctxNamespace').textContent = json.data.namespace || '-';
+                document.getElementById('ctxEnv').textContent       = json.data.env || '-';
+            } else {
+                badge.textContent = '● 异常';
+                badge.className = 'status down';
+            }
+        } catch (e) {
+            document.getElementById('statusBadge').textContent = '● 离线';
+            document.getElementById('statusBadge').className = 'status down';
+        }
+    }
+
+    // ── 上下文切换 ────────────────────────────────────────────────────────────
+
+    async function openCtxModal() {
+        try {
+            const res = await fetch('/api/context');
+            const json = await res.json();
+            if (json.success) {
+                document.getElementById('ctxCurrentNamespace').textContent = '当前: ' + json.data.namespace;
+                document.getElementById('ctxCurrentEnv').textContent       = '当前: ' + json.data.env;
+                document.getElementById('ctxInputNamespace').value = json.data.namespace;
+                document.getElementById('ctxInputEnv').value       = json.data.env;
+            }
+        } catch (e) { /* ignore */ }
+        document.getElementById('ctxModal').classList.add('show');
+        document.getElementById('ctxInputNamespace').focus();
+    }
+
+    function closeCtxModal() {
+        document.getElementById('ctxModal').classList.remove('show');
+    }
+
+    async function applyContext() {
+        const namespace = document.getElementById('ctxInputNamespace').value.trim();
+        const env       = document.getElementById('ctxInputEnv').value.trim();
+        if (!namespace && !env) { showToast('请至少填写一个字段', 'error'); return; }
+        const body = {};
+        if (namespace) body.namespace = namespace;
+        if (env)       body.env = env;
+        try {
+            const res = await fetch('/api/context', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+            const json = await res.json();
+            if (json.success) {
+                const d = json.data;
+                document.getElementById('ctxNamespace').textContent = d.namespace;
+                document.getElementById('ctxEnv').textContent       = d.env;
+                closeCtxModal();
+                showToast('已切换至 ' + d.namespace + ' / ' + d.env, 'success');
+                loadConfigs();
+            } else {
+                showToast('切换失败: ' + json.message, 'error');
+            }
+        } catch (e) {
+            showToast('网络错误: ' + e.message, 'error');
+        }
+    }
+
+    // ── 配置列表 ──────────────────────────────────────────────────────────────
+
+    async function loadConfigs() {
+        try {
+            const res = await fetch('/api/configs');
+            const json = await res.json();
+            if (json.success) {
+                allConfigs = json.data || [];
+                renderTable(allConfigs);
+            } else {
+                showToast('加载失败: ' + json.message, 'error');
+            }
+        } catch (e) {
+            showToast('网络错误: ' + e.message, 'error');
+        }
+    }
+
+    function renderTable(configs) {
+        const tbody = document.getElementById('configBody');
+        if (!configs || configs.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#aaa;padding:30px">暂无配置</td></tr>';
+            return;
+        }
+        tbody.innerHTML = configs.map(function(item) {
+            const key       = item.key || '';
+            const value     = item.value || '';
+            const type      = item.type || 'STRING';
+            const desc      = item.desc || '';
+            const encrypted = !!item.encrypted;
+            const version   = item.version || 1;
+            const updatedAt = item.updatedAt ? new Date(item.updatedAt).toLocaleString('zh-CN', {hour12:false}) : '-';
+
+            const displayValue = encrypted
+                ? '<span style="color:#bbb;font-style:italic">（已加密）</span>'
+                : (value.length > 60 ? escHtml(value.substring(0, 60)) + '<span style="color:#bbb">...</span>' : escHtml(value));
+
+            const encBadge = encrypted
+                ? '<span class="badge badge-encrypted">加密</span>'
+                : '<span class="badge badge-plain">明文</span>';
+
+            const typeBadge = '<span class="badge badge-type">' + escHtml(type) + '</span>';
+
+            const decryptBtn = encrypted
+                ? '<button class="btn-sm btn-warning" onclick="openDecryptModal(\'' + escAttr(key) + '\')">查看明文</button> '
+                  + '<button class="btn-sm btn-info" onclick="openCiphertextModal(\'' + escAttr(key) + '\')">密文原文</button> '
+                : '';
+
+            return '<tr>'
+                + '<td><div style="font-weight:500">' + escHtml(key) + '</div>'
+                + (desc ? '<div class="meta-desc">' + escHtml(desc) + '</div>' : '')
+                + '</td>'
+                + '<td style="font-family:monospace;font-size:12px">' + displayValue + '</td>'
+                + '<td>' + typeBadge + '</td>'
+                + '<td>' + encBadge + '</td>'
+                + '<td><div class="meta-version">v' + version + '</div><div class="meta-version">' + updatedAt + '</div></td>'
+                + '<td style="white-space:nowrap">'
+                + decryptBtn
+                + '<button class="btn-sm btn-primary" onclick="openEditModal(\'' + escAttr(key) + '\')">编辑</button> '
+                + '<button class="btn-sm btn-danger"  onclick="deleteConfig(\'' + escAttr(key) + '\')">删除</button>'
+                + '</td>'
+                + '</tr>';
+        }).join('');
+    }
+
+    function filterTable() {
+        const q = document.getElementById('searchInput').value.toLowerCase();
+        const filtered = allConfigs.filter(function(item) {
+            return (item.key || '').toLowerCase().includes(q)
+                || (item.desc || '').toLowerCase().includes(q);
+        });
+        renderTable(filtered);
+    }
+
+    // ── 新增/编辑 Modal ───────────────────────────────────────────────────────
+
+    function openAddModal() {
+        editingKey = null;
+        document.getElementById('modalTitle').textContent = '新增配置';
+        document.getElementById('modalKey').value = '';
+        document.getElementById('modalKey').disabled = false;
+        document.getElementById('modalType').value = 'STRING';
+        document.getElementById('modalDesc').value = '';
+        document.getElementById('modalValue').value = '';
+        document.getElementById('modalEncrypt').checked = false;
+        document.getElementById('editModal').classList.add('show');
+        document.getElementById('modalKey').focus();
+    }
+
+    function openEditModal(key) {
+        editingKey = key;
+        const item = allConfigs.find(function(c) { return c.key === key; }) || {};
+        document.getElementById('modalTitle').textContent = '编辑配置';
+        document.getElementById('modalKey').value = key;
+        document.getElementById('modalKey').disabled = true;
+        document.getElementById('modalType').value = item.type || 'STRING';
+        document.getElementById('modalDesc').value = item.desc || '';
+        // 密文不回填 value，让用户重新输入明文
+        document.getElementById('modalValue').value = item.encrypted ? '' : (item.value || '');
+        document.getElementById('modalEncrypt').checked = !!item.encrypted;
+        document.getElementById('editModal').classList.add('show');
+        document.getElementById('modalValue').focus();
+    }
+
+    function closeModal() {
+        document.getElementById('editModal').classList.remove('show');
+    }
+
+    async function saveConfig() {
+        const key     = document.getElementById('modalKey').value.trim();
+        const type    = document.getElementById('modalType').value;
+        const desc    = document.getElementById('modalDesc').value.trim();
+        const value   = document.getElementById('modalValue').value;
+        const encrypt = document.getElementById('modalEncrypt').checked;
+
+        if (!key)        { showToast('Key 不能为空', 'error'); return; }
+        if (value === '') { showToast('Value 不能为空', 'error'); return; }
+
+        try {
+            let url, body;
+            if (encrypt) {
+                // 加密存储：走 /encrypt 接口，同时传 type/desc
+                url  = '/api/configs/' + encodeURIComponent(key) + '/encrypt';
+                body = { plainText: value, type: type, desc: desc };
+            } else {
+                url  = '/api/configs/' + encodeURIComponent(key) + '/save';
+                body = { value: value, type: type, desc: desc, encrypted: false };
+            }
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+            const json = await res.json();
+            if (json.success) {
+                showToast('保存成功', 'success');
+                closeModal();
+                loadConfigs();
+            } else {
+                showToast('保存失败: ' + json.message, 'error');
+            }
+        } catch (e) {
+            showToast('网络错误: ' + e.message, 'error');
+        }
+    }
+
+    async function deleteConfig(key) {
+        if (!confirm('确认删除配置 "' + key + '"？')) return;
+        try {
+            const res = await fetch('/api/configs/' + encodeURIComponent(key) + '/delete', { method: 'POST' });
+            const json = await res.json();
+            if (json.success) {
+                showToast('删除成功', 'success');
+                loadConfigs();
+            } else {
+                showToast('删除失败: ' + json.message, 'error');
+            }
+        } catch (e) {
+            showToast('网络错误: ' + e.message, 'error');
+        }
+    }
+
+    // ── 解密查看 ──────────────────────────────────────────────────────────────
+
+    async function openDecryptModal(key) {
+        document.getElementById('decryptKey').textContent = key;
+        document.getElementById('decryptPlaintext').textContent = '解密中...';
+        document.getElementById('decryptPlaintext').style.color = '';
+        document.getElementById('decryptCiphertext').textContent = '加载中...';
+        document.getElementById('decryptModal').classList.add('show');
+
+        // 并行获取明文和密文原文
+        try {
+            const [decRes, ctRes] = await Promise.all([
+                fetch('/api/configs/' + encodeURIComponent(key) + '/decrypt', { method: 'POST' }),
+                fetch('/api/configs/' + encodeURIComponent(key) + '/ciphertext')
+            ]);
+            const decJson = await decRes.json();
+            const ctJson  = await ctRes.json();
+
+            if (decJson.success) {
+                document.getElementById('decryptPlaintext').textContent = decJson.data.plainText;
+            } else {
+                document.getElementById('decryptPlaintext').textContent = '解密失败: ' + decJson.message;
+                document.getElementById('decryptPlaintext').style.color = '#dc2626';
+            }
+            if (ctJson.success) {
+                document.getElementById('decryptCiphertext').textContent = ctJson.data.cipherText;
+            } else {
+                document.getElementById('decryptCiphertext').textContent = '-';
+            }
+        } catch (e) {
+            document.getElementById('decryptPlaintext').textContent = '网络错误: ' + e.message;
+        }
+    }
+
+    function closeDecryptModal() {
+        document.getElementById('decryptModal').classList.remove('show');
+    }
+
+    function copyPlaintext() {
+        const text = document.getElementById('decryptPlaintext').textContent;
+        navigator.clipboard.writeText(text).then(function() { showToast('明文已复制', 'success'); });
+    }
+
+    // ── 密文原文 ──────────────────────────────────────────────────────────────
+
+    async function openCiphertextModal(key) {
+        document.getElementById('ciphertextKey').textContent = key;
+        document.getElementById('ciphertextContent').textContent = '加载中...';
+        document.getElementById('ciphertextModal').classList.add('show');
+        try {
+            const res = await fetch('/api/configs/' + encodeURIComponent(key) + '/ciphertext');
+            const json = await res.json();
+            if (json.success) {
+                document.getElementById('ciphertextContent').textContent = json.data.cipherText;
+            } else {
+                document.getElementById('ciphertextContent').textContent = '获取失败: ' + json.message;
+            }
+        } catch (e) {
+            document.getElementById('ciphertextContent').textContent = '网络错误: ' + e.message;
+        }
+    }
+
+    function closeCiphertextModal() {
+        document.getElementById('ciphertextModal').classList.remove('show');
+    }
+
+    function copyCiphertext() {
+        const text = document.getElementById('ciphertextContent').textContent;
+        navigator.clipboard.writeText(text).then(function() { showToast('密文已复制', 'success'); });
+    }
+
+    // ── 加密工具 ──────────────────────────────────────────────────────────────
+
+    async function doEncrypt() {
+        const plainText = document.getElementById('encryptInput').value;
+        if (!plainText) { showToast('请输入明文', 'error'); return; }
+        try {
+            const res = await fetch('/api/encrypt', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ plainText: plainText })
+            });
+            const json = await res.json();
+            if (json.success) {
+                document.getElementById('encryptResult').textContent = json.data.cipherText;
+            } else {
+                showToast('加密失败: ' + json.message, 'error');
+            }
+        } catch (e) {
+            showToast('网络错误: ' + e.message, 'error');
+        }
+    }
+
+    function copyEncryptResult() {
+        const text = document.getElementById('encryptResult').textContent;
+        if (!text || text === '密文将显示在这里') { showToast('请先加密', 'error'); return; }
+        navigator.clipboard.writeText(text).then(function() { showToast('已复制到剪贴板', 'success'); });
+    }
+
+    // ── 工具 ──────────────────────────────────────────────────────────────────
+
+    function showToast(msg, type) {
+        const t = document.getElementById('toast');
+        t.textContent = msg;
+        t.className = 'toast ' + type + ' show';
+        setTimeout(function() { t.className = 'toast'; }, 2500);
+    }
+
+    function escHtml(s) {
+        return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    function escAttr(s) {
+        return String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+    }
+
+    // Esc 关闭所有 Modal
+    document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape') {
+            closeModal();
+            closeCtxModal();
+            closeDecryptModal();
+            closeCiphertextModal();
+        }
+    });
+</script>
+</body>
+</html>

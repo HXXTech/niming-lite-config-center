@@ -1,350 +1,161 @@
-# 轻量级配置中心使用手册
+# 轻量级配置中心 · 用户使用指南
 
-> 版本：1.2.0 | 适用环境：Java 8+，Spring Boot 2.x
+**项目名称**：niming-lite-config-center  
+**版本**：1.4.0  
+**Maven 坐标**：
 
----
+```xml
+<!-- 核心 Starter（业务服务引入） -->
+<dependency>
+    <groupId>study.niming</groupId>
+    <artifactId>niming-lite-config-center-core</artifactId>
+    <version>1.4.0</version>
+</dependency>
 
-## 目录
-
-1. [简介](#1-简介)
-2. [快速接入](#2-快速接入)
-3. [配置项说明](#3-配置项说明)
-4. [注解使用指南](#4-注解使用指南)
-5. [加密配置](#5-加密配置)
-6. [连接类配置优先加载](#6-连接类配置优先加载)
-7. [动态刷新机制](#7-动态刷新机制)
-8. [本地降级缓存](#8-本地降级缓存)
-9. [健康检查](#9-健康检查)
-10. [运维工具](#10-运维工具)
-11. [多环境隔离](#11-多环境隔离)
-12. [常见问题](#12-常见问题)
-
----
-
-## 1. 简介
-
-轻量级配置中心（niming-lite-config-center）是一个基于 Redis 的 Spring Boot Starter，提供以下核心能力：
-
-- **集中管理**：所有服务配置统一存储在 Redis，支持实时推送变更
-- **动态刷新**：通过 Redis Keyspace Notification 实现毫秒级热更新，无需重启服务
-- **加密存储**：敏感配置（数据库密码、密钥等）采用 AES-256-CBC 双层加密存储
-- **连接类配置优先加载**：数据库、ES、MQ 等连接参数在 Bean 初始化前就绪，彻底解决启动时序问题
-- **高可用降级**：Redis 不可用时自动降级到本地 YAML 缓存，服务不中断
-- **启动校验**：应用启动时自动检测必填配置缺失，快速暴露问题
-
-### 架构概览
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                        JVM 启动流程                          │
-│                                                             │
-│  prepareEnvironment()                                       │
-│    └─ ConfigCenterEnvironmentPostProcessor                  │
-│         ├─ 扫描 @EagerValue 字段                             │
-│         ├─ 从 Redis 同步拉取连接类配置                        │
-│         └─ 注入 Spring Environment（@Value 可读取）           │
-│                                                             │
-│  refreshContext()                                           │
-│    ├─ 数据库/ES/MQ Bean 初始化（配置已就绪 ✓）               │
-│    └─ ContextRefreshedEvent                                 │
-│         └─ ConfigCenterAutoConfiguration                    │
-│              ├─ 全量注入 @ConfigValue / @EncryptedValue 字段       │
-│              ├─ 启动校验（必填配置检查）                       │
-│              └─ 启动定时同步 + Keyspace 监听                  │
-└─────────────────────────────────────────────────────────────┘
+<!-- 安全模块（core 已自动依赖，无需单独引入） -->
+<dependency>
+    <groupId>study.niming</groupId>
+    <artifactId>niming-lite-config-center-security</artifactId>
+    <version>1.4.0</version>
+</dependency>
 ```
 
 ---
 
-## 2. 快速接入
+## 一、快速开始
 
-### 2.1 添加依赖
+### 1.1 引入依赖
 
-在业务服务的 `pom.xml` 中引入：
+在宿主工程的 `pom.xml` 中添加：
 
 ```xml
 <dependency>
     <groupId>study.niming</groupId>
-    <artifactId>niming-lite-config-center</artifactId>
-    <version>1.2.0</version>
+    <artifactId>niming-lite-config-center-core</artifactId>
+    <version>1.4.0</version>
 </dependency>
 ```
 
-### 2.2 最小化配置
+### 1.2 最小配置
 
 在 `application.yml` 中添加：
 
 ```yaml
 spring:
   application:
-    name: my-service          # 服务名，自动作为配置中心 namespace 使用
+    name: my-app          # 作为配置中心的 namespace
 
-config:
-  center:
-    redis-host: 127.0.0.1    # Redis 地址
-    redis-port: 6379          # Redis 端口
-    redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}  # Redis 密码，必须通过环境变量注入，禁止明文写入
-    env: prod                 # 当前环境标识（prod / staging / test），决定使用哪个 Redis DB
+niming:
+  lite:
+    config:
+      center:
+        redis-host: 127.0.0.1
+        redis-port: 6379
+        # Redis 密码通过环境变量注入，禁止明文写入配置文件
+        # redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}
 ```
 
-> **安全提示**：Redis 密码禁止明文写入配置文件，务必通过环境变量注入。
+> **注意**：`niming.lite.config.center.namespace` 默认取 `spring.application.name`，也可显式配置 `niming.lite.config.center.namespace: my-app`。namespace 为空时启动直接失败。
 
-### 2.3 写入第一条配置
+### 1.3 写入配置到 Redis
 
-使用 `redis-cli` 向 Redis 写入配置（Key 格式为 `{namespace}:{key}`）：
+Redis 中的配置值存储为 `ConfigMeta` JSON 格式。推荐通过管理后台写入，也可直接使用 redis-cli：
 
 ```bash
-# Key 格式：{namespace}:{configKey}
-# my-service        → spring.application.name（namespace）
-# app.greeting      → 配置 key，对应 @ConfigValue("app.greeting") 注入的字段
-redis-cli SET my-service:app.greeting "Hello, World!"
+# 推荐：通过管理后台 UI 或 API 写入（自动构建 ConfigMeta 结构）
+
+# 手动写入（需自行构建 JSON）
+redis-cli SET "my-app:pay.timeout" '{"value":"5000","type":"INTEGER","desc":"支付超时(ms)","encrypted":false,"version":1,"updatedAt":"2025-04-23T10:00:00Z"}'
 ```
 
-### 2.4 在 Bean 中读取配置
+### 1.4 在 Bean 中使用
 
 ```java
-import study.niming.lite.config.center.annotation.ConfigValue;
+@Component
+public class PayService {
 
-@Service
-public class GreetingService {
+    // 普通配置注入，字段须声明为 volatile 保证动态刷新的内存可见性
+    @ConfigValue(value = "pay.timeout", defaultValue = "5000")
+    private volatile Integer payTimeout;
 
-    @ConfigValue("app.greeting")
-    private volatile String greeting;
-
-    public String getGreeting() {
-        return greeting;
+    public void pay() {
+        // 直接使用字段值，配置变更后自动更新
+        System.out.println("超时时间: " + payTimeout);
     }
 }
 ```
 
-启动服务后，`greeting` 字段会自动注入 Redis 中的值，并在配置变更时实时刷新。
+启动应用，配置中心自动完成注入。
 
 ---
 
-## 3. 配置项说明
+## 二、注解详解
 
-所有配置项以 `config.center` 为前缀，完整说明如下：
+### 2.1 @ConfigValue — 普通配置
 
-| 配置项 | 类型 | 默认值 | 说明 |
-|--------|------|--------|------|
-| `enabled` | boolean | `true` | 是否启用配置中心，`false` 时完全跳过 |
-| `redis-host` | String | `127.0.0.1` | Redis 地址 |
-| `redis-port` | int | `6379` | Redis 端口 |
-| `redis-password` | char[] | — | Redis 密码，**建议通过环境变量注入** |
-| `redis-db` | int | `0` | Redis DB 编号（非 cluster 模式下的默认值） |
-| `namespace` | String | `spring.application.name` | 命名空间，作为 Redis Key 前缀 |
-| `env` | String | `prod` | 当前环境标识 |
-| `cluster-mode` | boolean | `false` | 是否为 Redis Cluster 模式 |
-| `env-db-mapping` | Map | `prod:0, staging:1, test:2` | 各环境对应的 Redis DB 编号 |
-| `load-order` | String | `redis,local,custom` | 配置源加载顺序，逗号分隔 |
-| `connect-timeout-ms` | int | `3000` | Redis 连接超时（ms） |
-| `sync-interval-seconds` | int | `30` | 定时全量同步间隔（秒） |
-| `eager-timeout-ms` | int | `5000` | `@EagerValue` 优先加载超时（ms） |
-| `cek.current-version` | int | `1` | 当前 CEK 版本号 |
-
-### Redis Key 格式
-
-| 模式 | Key 格式 |
-|------|---------|
-| 单机模式（默认） | `{namespace}:{key}` |
-| Cluster 模式 | `{env}:{namespace}:{key}` |
-
-**示例**：服务名 `my-service`，配置 key 为 `db.password`，单机模式下 Redis Key 为 `my-service:db.password`。
-
----
-
-## 4. 注解使用指南
-
-配置中心提供三个注解，覆盖不同场景：
-
-| 注解 | 适用场景 | 注入时机 | 支持动态刷新 |
-|------|---------|---------|------------|
-| `@ConfigValue` | 普通业务配置 | ContextRefreshedEvent | ✓ |
-| `@EncryptedValue` | 加密敏感配置 | ContextRefreshedEvent | ✓ |
-| `@EagerValue` | 连接类配置（DB/ES/MQ） | prepareEnvironment | ✗（启动时一次性加载） |
-
-### 4.1 @ConfigValue — 普通配置
+用于注入 Redis 中明文存储的配置值。
 
 ```java
-@Service
-public class OrderService {
+@ConfigValue(value = "app.order.timeout", defaultValue = "5000")
+private volatile Integer orderTimeout;
 
-    // 基本用法
-    @ConfigValue("order.timeout.ms")
-    private volatile Integer timeoutMs;
+@ConfigValue("feature.new-ui.enabled")
+private volatile Boolean newUiEnabled;
 
-    // 带默认值（配置不存在时使用默认值，不会导致启动失败）
-    @ConfigValue(value = "order.max.retry", defaultValue = "3")
-    private volatile Integer maxRetry;
-
-    // 支持 String、Integer、Long、Boolean 及 JSON 对象
-    @ConfigValue("feature.flags")
-    private volatile FeatureFlags featureFlags;  // 自动 JSON 反序列化
-}
+@ConfigValue(value = "app.rate-limit", defaultValue = "100")
+private volatile Long rateLimit;
 ```
 
-**注意事项**：
-- 字段必须声明为 `volatile`，保证动态刷新时的内存可见性
-- 支持类型：`String`、`Integer`/`int`、`Long`/`long`、`Boolean`/`boolean`、任意 POJO（JSON 反序列化）
-- 无默认值且配置缺失时，启动校验阶段会抛出异常，服务启动失败
+**属性说明：**
 
-### 4.2 @EncryptedValue — 加密配置
+| 属性 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `value` | String | 是 | 配置 Key，不含 namespace 前缀 |
+| `defaultValue` | String | 否 | 默认值，空字符串表示无默认值 |
+
+**支持的字段类型**：`String`、`Integer`/`int`、`Long`/`long`、`Boolean`/`boolean`、`Double`/`double`、`Float`/`float`
+
+> **重要**：字段必须声明为 `volatile`，保证动态刷新时的内存可见性。
+
+### 2.2 @EncryptedValue — 加密配置
+
+用于注入 Redis 中密文存储的敏感配置值，组件自动完成解密，业务代码直接使用明文。
 
 ```java
-@Service
-public class PaymentService {
+@EncryptedValue("pay.alipay.secret.key")
+private volatile String alipaySecretKey;
 
-    // 加密配置，组件自动解密，业务代码直接使用明文
-    @EncryptedValue("pay.alipay.secret.key")
-    private volatile String alipaySecretKey;
-
-    @EncryptedValue(value = "pay.wechat.api.key", defaultValue = "")
-    private volatile String wechatApiKey;
-}
+@EncryptedValue(value = "db.primary.password", defaultValue = "")
+private volatile String dbPassword;
 ```
 
-**注意事项**：
-- Redis 中存储的是密文（格式：`v1:{Base64(IV)}:{Base64(CipherText)}`）
-- 组件自动完成：读取密文 → AES-256 解密 → 注入明文，业务代码无感知
-- 审计日志中加密配置的值显示为 `[REDACTED]`，不会泄露明文
+**属性说明：**
 
-### 4.3 @EagerValue — 连接类配置优先加载
+| 属性 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `value` | String | 是 | 配置 Key，不含 namespace 前缀 |
+| `defaultValue` | String | 否 | 默认值（明文），空字符串表示无默认值 |
 
-详见第 6 节。
+> **注意**：使用 `@EncryptedValue` 前，需先完成根密钥生成和 CEK 初始化（见第五章）。
 
----
+### 2.3 @EagerValue — 优先加载配置
 
-## 5. 加密配置
-
-### 5.1 密钥体系
-
-配置中心采用双层密钥体系，兼顾安全性与可运维性：
-
-```
-RootKey（根密钥）
-  └─ 存储在服务器本地文件（/secure/root.key），权限 400
-  └─ 用于加密/解密 CEK
-
-CEK（配置加密密钥，Content Encryption Key）
-  └─ 存储在 Redis（密文形式）
-  └─ 用于加密/解密实际配置值
-  └─ 支持版本化轮换
-```
-
-### 5.2 初始化根密钥
-
-**首次部署时执行一次**，生成根密钥文件：
-
-```bash
-java -cp niming-lite-config-center-1.2.0.jar \
-  study.niming.lite.config.center.tool.RootKeyGenTool \
-  --output /secure/root.key
-```
-
-生成后文件权限自动设置为 `400`（仅所有者可读）。
-
-> **重要**：根密钥文件丢失后，所有 CEK 均无法解密，进而导致所有加密配置无法读取。请务必做好备份，并严格控制访问权限。
-
-配置根密钥路径（通过 JVM 参数或环境变量）：
-
-```bash
-# 方式一：JVM 参数
-java -Dconfig.root.key.path=/secure/root.key -jar my-service.jar
-
-# 方式二：环境变量
-export CONFIG_ROOT_KEY_PATH=/secure/root.key
-```
-
-### 5.3 加密一个配置值
-
-使用 `ConfigEncryptTool` 对明文进行加密，产出可直接写入 Redis 的密文：
-
-```bash
-# 1. 将明文放入环境变量（避免出现在命令行历史中）
-export CONFIG_PLAIN_VALUE="my-secret-password"
-
-# 2. 执行加密
-java -cp niming-lite-config-center-1.2.0.jar \
-  study.niming.lite.config.center.tool.ConfigEncryptTool \
-  --root-key-path /secure/root.key \
-  --value-env CONFIG_PLAIN_VALUE \
-  --namespace my-service \
-  --cek-version 1 \
-  --redis-host 127.0.0.1 \
-  --redis-port 6379 \
-  --redis-password-env CONFIG_CENTER_REDIS_PASSWORD
-
-# 3. 清除环境变量
-unset CONFIG_PLAIN_VALUE
-```
-
-输出示例：
-```
-[OK] 加密成功（使用 CEK 版本 1），密文如下（请将其写入 Redis 对应 Key）：
-v1:abc123...==:xyz789...==
-```
-
-### 5.4 写入加密配置
-
-将上一步输出的密文写入 Redis：
-
-```bash
-# my-service:db.password  → 数据库密码，加密存储
-# 值格式：v1:{Base64(IV)}:{Base64(CipherText)}，由 ConfigEncryptTool 生成
-redis-cli SET my-service:db.password "v1:abc123...==:xyz789...=="
-```
-
-### 5.5 CEK 轮换
-
-定期轮换 CEK 可降低密钥泄露风险。轮换过程自动完成新 CEK 生成和历史密文重加密：
-
-```bash
-java -cp niming-lite-config-center-1.2.0.jar \
-  study.niming.lite.config.center.tool.CekRotateTool \
-  --root-key-path /secure/root.key \
-  --redis-host 127.0.0.1 \
-  --redis-port 6379 \
-  --redis-password-env CONFIG_CENTER_REDIS_PASSWORD \
-  --namespace my-service \
-  --current-version 1
-```
-
-轮换完成后，按提示将 `config.center.cek.current-version` 更新为新版本号，并滚动重启服务。旧版本 CEK 在 24 小时后可安全删除（过渡期内新旧版本均可解密）。
-
----
-
-## 6. 连接类配置优先加载
-
-### 6.1 问题背景
-
-数据库连接池、ES 客户端、MQ 连接工厂等 Bean 在 Spring `refreshContext()` 阶段初始化，而 `@ConfigValue` / `@EncryptedValue` 的注入发生在 `ContextRefreshedEvent`（所有 Bean 初始化完成之后）。
-
-这意味着：如果数据库密码存储在配置中心，连接池 Bean 初始化时还拿不到正确的密码，导致连接失败。
-
-### 6.2 解决方案：@EagerValue
-
-`@EagerValue` 注解标注的配置会在 `prepareEnvironment()` 阶段（Bean 初始化之前）同步从 Redis 拉取，并注册到 Spring `Environment`。后续所有 `@Value("${key}")` 均可正常读取。
-
-### 6.3 使用方式
-
-**第一步**：在配置类中用 `@EagerValue` 标注需要优先加载的字段：
+用于标注需要在 Spring Bean 初始化之前就绪的配置字段，适合数据库连接参数、Redis 连接参数等网络中间件配置。
 
 ```java
 @Configuration
 public class DataSourceConfig {
 
-    // 声明需要优先加载的 key（字段值本身不使用，仅作声明）
-    @EagerValue("db.primary.url")
+    // 标注为优先加载，启动时同步从 Redis 拉取并注册到 Environment
+    @EagerValue("db.primary.password")
+    private String dbPassword;  // 字段值仅作声明用，实际通过 @Value 读取
+
+    @EagerValue(value = "db.primary.url", defaultValue = "jdbc:mysql://localhost:3306/mydb")
     private String dbUrl;
 
-    @EagerValue("db.primary.username")
-    private String dbUsername;
+    @EagerValue(value = "db.primary.password", encrypted = true)  // 加密配置
+    private String dbPasswordEncrypted;
 
-    // 加密配置加上 encrypted = true，组件自动解密后注入 Environment
-    @EagerValue(value = "db.primary.password", encrypted = true)
-    private String dbPassword;
-
-    // 使用标准 @Value 读取（此时 Environment 中已有值）
     @Bean
     public DataSource dataSource(
             @Value("${db.primary.url}") String url,
@@ -359,7 +170,7 @@ public class DataSourceConfig {
 }
 ```
 
-**第二步**：在 `application.yml` 中用占位符引用（key 与 `@EagerValue` 中一致）：
+对应的 `application.yml`：
 
 ```yaml
 spring:
@@ -369,123 +180,493 @@ spring:
     password: ${db.primary.password}
 ```
 
-**第三步**：向 Redis 写入对应配置：
+**属性说明：**
 
-```bash
-# my-service:db.primary.url       → 主库 JDBC 连接地址，对应 @EagerValue("db.primary.url")
-redis-cli SET my-service:db.primary.url "jdbc:mysql://db-host:3306/mydb"
+| 属性 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `value` | String | 是 | 配置 Key，同时作为注册到 Environment 的 property key |
+| `defaultValue` | String | 否 | 默认值，空字符串表示无默认值，缺失时启动失败 |
+| `encrypted` | boolean | 否 | 是否为加密配置，true 时自动解密后注册 |
 
-# my-service:db.primary.username  → 主库登录用户名，对应 @EagerValue("db.primary.username")
-redis-cli SET my-service:db.primary.username "app_user"
+> **注意**：`@EagerValue` 字段本身不会被注入值，实际值通过 `@Value("${key}")` 从 Environment 读取。
 
-# my-service:db.primary.password  → 主库密码，加密存储，对应 @EagerValue(value="db.primary.password", encrypted=true)
-# 值由 ConfigEncryptTool 生成，格式：v1:{Base64(IV)}:{Base64(CipherText)}
-redis-cli SET my-service:db.primary.password "v1:..."
+### 2.4 @OnConfigChanged — 变更回调
+
+标注在无参方法上，当指定配置 Key 发生变更时，在字段刷新完成后自动调用。
+
+```java
+@Component
+public class AlipayService {
+
+    @ConfigValue(value = "alipay.app-id", defaultValue = "")
+    private volatile String appId;
+
+    @EncryptedValue(value = "alipay.private-key", defaultValue = "")
+    private volatile String privateKey;
+
+    private volatile AlipayClient alipayClient;
+
+    // 任意一个 key 变更时触发，此时字段已是最新值
+    @OnConfigChanged(keys = {
+        "alipay.app-id",
+        "alipay.private-key",
+        "alipay.public-key"
+    })
+    public void rebuildClient() {
+        if (StringUtils.isNotBlank(appId) && StringUtils.isNotBlank(privateKey)) {
+            this.alipayClient = new DefaultAlipayClient(appId, privateKey);
+        }
+    }
+}
 ```
 
-### 6.4 加载策略与失败处理
-
-| 优先级 | 来源 | 说明 |
-|--------|------|------|
-| 1 | Redis | 超时时间由 `eager-timeout-ms` 控制，默认 5s |
-| 2 | 本地 YAML 缓存 | Redis 不可用时降级，读取上次成功同步的缓存 |
-| 3 | `defaultValue` | 缓存也无值时使用注解中的默认值 |
-| — | 启动失败 | 三者均无值时抛出异常，快速暴露问题 |
-
-### 6.5 与 @ConfigValue 的对比
-
-| 维度 | @EagerValue | @ConfigValue / @EncryptedValue |
-|------|-------------|--------------------------|
-| 注入时机 | Bean 初始化之前 | 所有 Bean 初始化完成后 |
-| 读取方式 | 通过 `@Value("${key}")` | 直接注入字段 |
-| 动态刷新 | 不支持（启动时一次性） | 支持实时热更新 |
-| 适用场景 | 连接类参数（地址、密码） | 运行时业务参数（超时、开关） |
+**注意事项：**
+- 被标注的方法必须是无参方法（`public` 或 `package-private` 均可）
+- 回调在配置刷新的异步线程中执行，方法内部需自行保证线程安全
+- `keys` 中任意一个 key 变更都会触发回调，无需区分是哪个 key 变了
 
 ---
 
-## 7. 动态刷新机制
+## 三、编程式查询
 
-### 7.1 Keyspace Notification（实时推送）
+当无法使用字段注入时（如 `@Prototype` Bean、动态 Key 查询），可注入 `ConfigContext` 接口：
 
-配置中心通过订阅 Redis Keyspace Notification 实现配置变更的实时感知。当 Redis 中某个配置 Key 发生 `SET` 或 `DEL` 操作时，监听器立即触发对应字段的刷新。
+```java
+@Service
+public class DynamicConfigService {
 
-**前置条件**：Redis 需开启 Keyspace Notification：
+    @Autowired
+    private ConfigContext configContext;
 
-```bash
-redis-cli CONFIG SET notify-keyspace-events KEA
-```
+    public String getConfig(String key) {
+        // 获取普通配置，不存在时返回 null
+        return configContext.get(key);
+    }
 
-或在 `redis.conf` 中配置：
+    public String getConfigWithDefault(String key, String defaultValue) {
+        // 获取普通配置，不存在时返回默认值
+        return configContext.get(key, defaultValue);
+    }
 
-```
-notify-keyspace-events KEA
-```
+    public String getSecureConfig(String key) {
+        // 获取加密配置，自动解密后返回明文
+        return configContext.getSecure(key);
+    }
 
-### 7.2 定时全量同步（兜底机制）
-
-即使 Keyspace Notification 不可用，配置中心也会按 `sync-interval-seconds`（默认 30 秒）执行全量同步，确保配置最终一致。
-
-### 7.3 刷新失败重试
-
-刷新失败时自动进行指数退避重试（最多 3 次，间隔 1s → 2s → 4s），重试在独立线程池中异步执行，不阻塞 Keyspace 监听线程。
-
-### 7.4 更新配置示例
-
-直接通过 `redis-cli` 更新配置，服务无需重启：
-
-```bash
-# my-service:order.timeout.ms     → 订单超时时间（毫秒），普通配置，对应 @ConfigValue("order.timeout.ms")
-redis-cli SET my-service:order.timeout.ms 10000
-
-# my-service:pay.alipay.secret.key → 支付宝密钥，加密配置，对应 @EncryptedValue("pay.alipay.secret.key")
-# 需先用 ConfigEncryptTool 对新密钥加密，再将密文写入
-redis-cli SET my-service:pay.alipay.secret.key "v1:new-cipher..."
-
-# my-service:feature.flags        → 功能开关，删除后字段恢复为 defaultValue，无默认值则置为 null
-redis-cli DEL my-service:feature.flags
+    public boolean configExists(String key) {
+        // 判断配置是否存在
+        return configContext.exists(key);
+    }
+}
 ```
 
 ---
 
-## 8. 本地降级缓存
+## 四、配置驱动持有者
 
-### 8.1 缓存机制
+当一个对象需要由多个配置共同构建，且配置变更后需要重建时，推荐使用 `AbstractConfigDrivenHolder`：
 
-每次从 Redis 成功读取配置后，配置中心自动将值同步到本地 YAML 文件。Redis 不可用时，自动降级读取本地缓存，保证服务可用性。
+```java
+@Component
+public class AlipayClientHolder extends AbstractConfigDrivenHolder<AlipayClient> {
 
-缓存文件默认位于：
+    @ConfigValue("alipay.app-id")
+    private volatile String appId;
 
+    @EncryptedValue("alipay.private-key")
+    private volatile String privateKey;
+
+    @ConfigValue("alipay.gateway-url")
+    private volatile String gatewayUrl;
+
+    @Override
+    protected AlipayClient buildInstance() {
+        // 此方法被调用时，所有字段均已是最新值
+        return new DefaultAlipayClient(gatewayUrl, appId, privateKey);
+    }
+
+    @Override
+    protected String holderName() {
+        return "AlipayClientHolder";  // 可选，用于日志
+    }
+}
 ```
-~/.config-center/cache/
-  ├── config-plain.yml    # 普通配置缓存（明文）
-  └── config-secure.yml   # 加密配置缓存（密文，不解密存储）
+
+在业务代码中使用：
+
+```java
+@Service
+public class PayService {
+
+    @Autowired
+    private AlipayClientHolder alipayClientHolder;
+
+    public void pay() {
+        // get() 返回当前持有对象，可能为 null
+        AlipayClient client = alipayClientHolder.get();
+
+        // require() 返回当前持有对象，为 null 时抛出 IllegalStateException
+        AlipayClient client2 = alipayClientHolder.require();
+    }
+}
 ```
 
-### 8.2 缓存文件格式
+**生命周期**：Spring 容器启动，字段注入完成后，配置中心自动调用一次 `rebuild()` 完成首次构建；任意绑定的 configKey 发生变更时，配置中心在字段刷新完成后自动调用 `rebuild()`。
+
+---
+
+## 五、加密配置使用
+
+### 5.1 第一步：生成根密钥
+
+```bash
+java -cp niming-lite-config-center-security-1.4.0.jar \
+  study.niming.lite.config.center.security.tool.RootKeyGenTool \
+  --output /secure/root.key
+```
+
+输出示例：
+```
+[OK] 根密钥已生成: /secure/root.key（权限已设置为 400）
+```
+
+> **安全要求**：根密钥文件权限必须为 400（仅所有者可读），不得提交到代码仓库，不得在多台机器间共享同一个根密钥文件。
+
+也可以用 Python 快速生成：
+
+```bash
+python3 -c "import os; open(os.path.expanduser('~/.niming-lite-config-center/root.key'), 'wb').write(os.urandom(32))"
+chmod 400 ~/.niming-lite-config-center/root.key
+```
+
+### 5.2 第二步：配置根密钥路径
+
+在启动参数中指定根密钥路径（**必须作为 JVM 参数，放在 `-jar` 之前**）：
+
+```bash
+java -Dconfig.root.key.path=/secure/root.key -jar your-app.jar
+```
+
+> **注意**：`-Dconfig.root.key.path` 必须是 JVM 参数（`-D` 前缀），不能作为 Spring 参数（`--` 前缀）传入。若路径未指定或文件不存在，加密/解密接口将返回 400 错误。
+
+### 5.3 第三步：加密配置值
+
+**方式一：使用命令行工具**
+
+```bash
+# 明文通过环境变量传入，不在命令行中直接传值
+export CONFIG_PLAIN_VALUE="your-secret-value"
+
+java -cp niming-lite-config-center-security-1.4.0.jar \
+  study.niming.lite.config.center.security.tool.ConfigEncryptTool \
+  --root-key-path /secure/root.key \
+  --value-env CONFIG_PLAIN_VALUE \
+  --namespace my-app \
+  --cek-version 1 \
+  --redis-host 127.0.0.1 \
+  --redis-port 6379
+
+# 使用完毕后清除环境变量
+unset CONFIG_PLAIN_VALUE
+```
+
+**方式二：使用管理后台（推荐）**
+
+启动管理后台后，在「加密工具」卡片中输入明文，点击「加密」即可获得密文，再通过「新增配置」保存，或直接勾选「自动加密」一步完成。详见第八章。
+
+### 5.4 第四步：将密文写入 Redis
+
+推荐通过管理后台的「新增配置」界面保存（自动构建 ConfigMeta 结构）。手动写入时需构建完整 JSON：
+
+```bash
+redis-cli SET "my-app:pay.alipay.secret.key" \
+  '{"value":"v1:abc123...==:xyz789...==","type":"STRING","encrypted":true,"version":1,"updatedAt":"2025-04-23T10:00:00Z"}'
+```
+
+### 5.5 第五步：在代码中使用
+
+```java
+@EncryptedValue("pay.alipay.secret.key")
+private volatile String alipaySecretKey;
+// 启动后 alipaySecretKey 自动被注入解密后的明文值
+```
+
+---
+
+## 六、CEK 轮换
+
+定期轮换 CEK 是安全最佳实践，建议每季度执行一次。
+
+```bash
+java -cp niming-lite-config-center-security-1.4.0.jar \
+  study.niming.lite.config.center.security.tool.CekRotateTool \
+  --root-key-path /secure/root.key \
+  --redis-host 127.0.0.1 \
+  --redis-port 6379 \
+  --redis-password-env CONFIG_CENTER_REDIS_PASSWORD \
+  --namespace my-app \
+  --current-version 1
+```
+
+工具自动完成：
+1. 生成新 CEK（版本 2），用 RootKey 加密后存入 Redis
+2. 扫描 namespace 下所有密文配置，用旧 CEK 解密后用新 CEK 重加密
+3. 提示将 `niming.lite.config.center.cek.current-version` 更新为 2
+
+轮换完成后，更新配置：
 
 ```yaml
-# config-plain.yml 示例
-my-service:
-  order.timeout.ms: "5000"
-  order.max.retry: "3"
-  app.greeting: "Hello, World!"
+niming:
+  lite:
+    config:
+      center:
+        cek:
+          current-version: 2  # 更新为新版本号
 ```
 
-### 8.3 写入安全性
-
-缓存文件采用"写临时文件 + 原子 rename"策略，进程崩溃时不会产生损坏的缓存文件，降级缓存始终可读。
+> **注意**：轮换期间新旧版本 CEK 并存，滚动发布期间各实例均可正常解密。旧版本 CEK 在 24 小时后可安全删除。
 
 ---
 
-## 9. 健康检查
+## 七、完整配置项参考
 
-配置中心集成 Spring Boot Actuator，提供健康检查端点：
+```yaml
+niming:
+  lite:
+    config:
+      center:
+        # ── 基础开关 ──────────────────────────────────────────────
+        enabled: true                    # 是否启用配置中心，默认 true
 
+        # ── Redis 连接 ────────────────────────────────────────────
+        redis-host: 127.0.0.1            # Redis 主机地址，默认 127.0.0.1
+        redis-port: 6379                 # Redis 端口，默认 6379
+        redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}  # Redis 密码，建议通过环境变量注入
+        redis-db: 0                      # Redis DB 编号（优先级高于 env-db-mapping）
+
+        # ── 隔离策略 ──────────────────────────────────────────────
+        namespace: ${spring.application.name}  # 命名空间，默认取 spring.application.name
+        env: prod                        # 当前环境标识，默认 prod
+        cluster-mode: false              # 是否为 Redis Cluster 模式，默认 false
+
+        # 非 cluster 模式下各环境对应的 Redis DB 编号
+        env-db-mapping:
+          prod: 0                        # 生产环境使用 DB 0
+          staging: 1                     # 预发环境使用 DB 1
+          test: 2                        # 测试环境使用 DB 2
+
+        # ── 加载策略 ──────────────────────────────────────────────
+        load-order: redis,local,custom   # 配置源加载顺序，默认 redis,local,custom
+        connect-timeout-ms: 3000         # Redis 连接超时（ms），超时后降级至本地配置，默认 3000
+        sync-interval-seconds: 30        # 定时全量同步间隔（秒），默认 30
+        eager-timeout-ms: 5000           # @EagerValue 优先加载超时（ms），默认 5000
+
+        # 额外的优先加载 Key 列表（逗号分隔，:encrypted 后缀表示加密配置）
+        # eager-keys: db.url,db.username,db.password:encrypted
+
+        # ── CEK 版本 ──────────────────────────────────────────────
+        cek:
+          current-version: 1             # 当前 CEK 版本号，轮换时更新，默认 1
 ```
-GET /actuator/health
+
+---
+
+## 八、管理后台使用
+
+### 8.1 启动管理后台
+
+**方式一：使用 start.sh 脚本（推荐）**
+
+manager 模块提供 `start.sh` 启动脚本，已固化 `-Dconfig.root.key.path` 等关键参数：
+
+```bash
+cd niming-lite-config-center-manager
+bash start.sh
 ```
 
-响应示例（Redis 正常）：
+**方式二：手动启动**
+
+```bash
+java -Dconfig.root.key.path=~/.niming-lite-config-center/root.key \
+     -jar niming-lite-config-center-manager-1.4.0.jar \
+     --server.port=8081 \
+     --niming.lite.config.center.redis-host=127.0.0.1 \
+     --niming.lite.config.center.redis-port=6379 \
+     --niming.lite.config.center.redis-db=3 \
+     --niming.lite.config.center.namespace=my-app \
+     --niming.lite.config.center.env=prod
+```
+
+> **重要**：`-Dconfig.root.key.path` 必须放在 `-jar` 之前作为 JVM 参数传入。若遗漏此参数，加密/解密接口将返回 400 Bad Request。
+
+启动后访问 [http://localhost:8081](http://localhost:8081) 打开管理界面。
+
+### 8.2 界面功能说明
+
+**顶部状态栏**：显示服务健康状态（正常/异常/离线），实时轮询。
+
+**上下文信息卡片**：展示当前操作的 Namespace 和环境（Env），点击「✏️ 切换」可动态切换，切换后配置列表立即刷新，无需重启服务。
+
+**配置列表**：展示当前 namespace 下所有配置，包含以下信息：
+- Key：配置键名（不含 namespace 前缀）
+- Value：明文配置直接展示；加密配置展示完整密文原文（灰色小字）
+- 类型（DataType）：STRING / INTEGER / LONG / BOOLEAN / DOUBLE / FLOAT / JSON，带颜色标识
+- 说明（desc）：配置的文字说明
+- 版本（version）：每次保存自动递增的版本号
+- 加密状态：明文（绿色）/ 加密（橙色）
+- 操作：查看明文（仅加密配置）、编辑、删除
+
+**查看明文**：点击加密配置行的「查看明文」按钮，弹窗中绿色区域展示解密后的明文，下方同时展示密文原文，支持一键复制明文。明文仅在当次请求中返回，不持久化。
+
+**新增 / 编辑配置**：填写 Key、Value、数据类型（type）和说明（desc），勾选「自动加密」后保存时自动对 Value 加密后存储。类型选择 JSON 时，保存前会对 Value 进行严格 JSON 语法校验，非法 JSON（包括含全角逗号等非标准字符）将被拒绝。
+
+**加密工具**：在「加密工具」卡片中输入明文，点击「加密」生成密文，可复制密文后手动写入 Redis，或通过新增配置界面直接保存。
+
+### 8.3 Namespace / 环境切换
+
+点击上下文卡片中的「✏️ 切换」按钮，在弹窗中输入目标 namespace 和 env，点击「确认切换」后：
+
+1. 后端 `ManagerProperties` 实例字段立即更新
+2. 后续所有 Redis 操作自动使用新的 namespace/env 构建 Key
+3. 配置列表自动刷新，展示目标 namespace/env 下的配置
+
+> **注意**：切换仅影响管理后台当前会话，不影响业务服务的配置读取。
+
+### 8.4 REST API 参考
+
+所有接口均返回统一格式：
+
+```json
+// 成功
+{ "success": true, "data": { ... } }
+
+// 失败
+{ "success": false, "message": "错误描述" }
+```
+
+| 接口 | 方法 | 说明 | 请求体 |
+|------|------|------|--------|
+| `/api/health` | GET | 健康检查 | - |
+| `/api/context` | GET | 获取当前 namespace/env | - |
+| `/api/context` | POST | 切换 namespace/env | `{"namespace":"x","env":"y"}` |
+| `/api/configs` | GET | 获取所有配置（返回完整 ConfigMeta 列表） | - |
+| `/api/configs/{key}` | GET | 获取单个配置（返回完整 ConfigMeta） | - |
+| `/api/configs/{key}/save` | POST | 保存配置 | `{"value":"xxx","type":"INTEGER","desc":"说明","encrypted":false}` |
+| `/api/configs/{key}/delete` | POST | 删除配置 | - |
+| `/api/configs/{key}/encrypt` | POST | 加密并保存配置 | `{"plainText":"xxx","type":"STRING","desc":"说明"}` |
+| `/api/configs/{key}/decrypt` | POST | 解密查看明文（不修改 Redis） | - |
+| `/api/configs/{key}/ciphertext` | POST | 仅加密明文，返回密文（不写入 Redis） | `{"plainText":"xxx"}` |
+| `/api/encrypt` | POST | 加密明文（不写入 Redis，兼容旧接口） | `{"plainText":"xxx"}` |
+| `/api/cek/version` | GET | 查询 CEK 版本 | - |
+| `/api/cek/init` | POST | 初始化 CEK | - |
+
+**`/api/configs` 返回示例**：
+
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "key": "pay.timeout",
+      "value": "5000",
+      "type": "INTEGER",
+      "desc": "支付超时时间（毫秒）",
+      "encrypted": false,
+      "version": 3,
+      "updatedAt": "2025-04-23T10:00:00Z"
+    },
+    {
+      "key": "pay.secret.key",
+      "value": "v1:abc...==:xyz...==",
+      "type": "STRING",
+      "desc": "支付密钥",
+      "encrypted": true,
+      "version": 1,
+      "updatedAt": "2025-04-20T08:00:00Z"
+    }
+  ]
+}
+```
+
+**`/api/configs/{key}/save` 请求体说明**：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `value` | String | 是 | 配置值（明文） |
+| `type` | String | 否 | 数据类型，默认 `STRING`，可选值：`STRING`/`INTEGER`/`LONG`/`BOOLEAN`/`DOUBLE`/`FLOAT`/`JSON` |
+| `desc` | String | 否 | 配置说明 |
+| `encrypted` | boolean | 否 | 是否加密存储，默认 `false` |
+
+---
+
+## 九、Redis Key 规范
+
+配置中心在 Redis 中使用以下 Key 格式：
+
+| 类型 | 单机模式 Key 格式 | Cluster 模式 Key 格式 |
+|------|-----------------|---------------------|
+| 普通/加密配置 | `{namespace}:{key}` | `{env}:{namespace}:{key}` |
+| CEK 存储 | `{namespace}:cek:{version}` | `{env}:{namespace}:cek:{version}` |
+
+**示例**（namespace=`my-app`，env=`prod`）：
+
+```bash
+# 单机模式
+my-app:pay.timeout          # 普通配置（Value 为 ConfigMeta JSON）
+my-app:pay.secret.key       # 加密配置（ConfigMeta.value 为密文）
+my-app:cek:1                # CEK 版本 1
+
+# Cluster 模式
+prod:my-app:pay.timeout
+prod:my-app:pay.secret.key
+prod:my-app:cek:1
+```
+
+---
+
+## 十、多环境配置
+
+### 10.1 单机多 DB 隔离（推荐）
+
+不同环境使用同一 Redis 实例的不同 DB：
+
+```yaml
+# application-prod.yml
+niming:
+  lite:
+    config:
+      center:
+        env: prod
+        env-db-mapping:
+          prod: 0
+          staging: 1
+          test: 2
+```
+
+启动时指定 profile：`java -Dspring.profiles.active=prod -jar app.jar`
+
+### 10.2 Cluster 模式 Key 隔离
+
+```yaml
+niming:
+  lite:
+    config:
+      center:
+        cluster-mode: true
+        env: prod   # Key 格式变为 prod:my-app:key
+```
+
+---
+
+## 十一、健康检查
+
+引入 `spring-boot-starter-actuator` 后，访问 `/actuator/health` 查看配置中心状态：
+
+```bash
+curl http://localhost:8080/actuator/health
+```
+
+响应示例（正常）：
 
 ```json
 {
@@ -497,9 +678,9 @@ GET /actuator/health
         "redisConnected": true,
         "currentSource": "redis",
         "degraded": false,
-        "lastSyncTime": "2024-01-15T10:30:00Z",
+        "lastSyncTime": "2024-01-01T10:00:00Z",
         "lastSyncResult": "SUCCESS",
-        "namespace": "my-service",
+        "namespace": "my-app",
         "env": "prod",
         "cekVersion": 1,
         "keyspaceNotificationEnabled": true
@@ -514,218 +695,163 @@ GET /actuator/health
 ```json
 {
   "status": "DEGRADED",
-  "details": {
-    "redisConnected": false,
-    "currentSource": "local",
-    "degraded": true,
-    "degradeReason": "Redis connection unavailable",
-    "lastSyncResult": "FAILED"
+  "components": {
+    "configCenter": {
+      "status": "DEGRADED",
+      "details": {
+        "redisConnected": false,
+        "currentSource": "local",
+        "degraded": true,
+        "degradeReason": "Redis connection unavailable"
+      }
+    }
   }
 }
 ```
 
 ---
 
-## 10. 运维工具
+## 十二、审计日志配置
 
-配置中心提供三个命令行工具，均通过 `java -cp` 方式运行。
+配置中心使用独立 Logger `niming.lite.config.center.audit`，可通过 logback 配置输出到独立文件：
 
-### 10.1 RootKeyGenTool — 根密钥生成
+```xml
+<!-- logback-spring.xml -->
+<appender name="AUDIT" class="ch.qos.logback.core.rolling.RollingFileAppender">
+    <file>logs/config-audit.log</file>
+    <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
+        <fileNamePattern>logs/config-audit.%d{yyyy-MM-dd}.log</fileNamePattern>
+        <maxHistory>90</maxHistory>
+    </rollingPolicy>
+    <encoder>
+        <pattern>%msg%n</pattern>
+    </encoder>
+</appender>
 
-```bash
-java -cp niming-lite-config-center-1.2.0.jar \
-  study.niming.lite.config.center.tool.RootKeyGenTool \
-  --output /secure/root.key
+<logger name="niming.lite.config.center.audit" level="INFO" additivity="false">
+    <appender-ref ref="AUDIT"/>
+</logger>
 ```
 
-| 参数 | 必填 | 说明 |
-|------|------|------|
-| `--output` | 是 | 根密钥文件输出路径 |
+审计日志格式：
 
-### 10.2 ConfigEncryptTool — 配置值加密
-
-```bash
-export CONFIG_PLAIN_VALUE="your-secret"
-export CONFIG_CENTER_REDIS_PASSWORD="redis-password"
-
-java -cp niming-lite-config-center-1.2.0.jar \
-  study.niming.lite.config.center.tool.ConfigEncryptTool \
-  --root-key-path /secure/root.key \
-  --value-env CONFIG_PLAIN_VALUE \
-  --namespace my-service \
-  --cek-version 1 \
-  --redis-host 127.0.0.1 \
-  --redis-port 6379 \
-  --redis-password-env CONFIG_CENTER_REDIS_PASSWORD
-
-unset CONFIG_PLAIN_VALUE
 ```
-
-| 参数 | 必填 | 默认值 | 说明 |
-|------|------|--------|------|
-| `--root-key-path` | 是 | — | 根密钥文件路径 |
-| `--value-env` | 是 | — | 包含明文的环境变量名 |
-| `--namespace` | 否 | `default` | 服务命名空间 |
-| `--cek-version` | 否 | `1` | CEK 版本号 |
-| `--redis-host` | 否 | `127.0.0.1` | Redis 地址 |
-| `--redis-port` | 否 | `6379` | Redis 端口 |
-| `--redis-password-env` | 否 | — | 包含 Redis 密码的环境变量名 |
-
-### 10.3 CekRotateTool — CEK 轮换
-
-```bash
-java -cp niming-lite-config-center-1.2.0.jar \
-  study.niming.lite.config.center.tool.CekRotateTool \
-  --root-key-path /secure/root.key \
-  --redis-host 127.0.0.1 \
-  --redis-port 6379 \
-  --redis-password-env CONFIG_CENTER_REDIS_PASSWORD \
-  --namespace my-service \
-  --current-version 1
-```
-
-| 参数 | 必填 | 默认值 | 说明 |
-|------|------|--------|------|
-| `--root-key-path` | 是 | — | 根密钥文件路径 |
-| `--namespace` | 否 | `default` | 服务命名空间 |
-| `--current-version` | 否 | `1` | 当前 CEK 版本号，工具自动生成 `current+1` 版本 |
-| `--redis-host` | 否 | `127.0.0.1` | Redis 地址 |
-| `--redis-port` | 否 | `6379` | Redis 端口 |
-| `--redis-password-env` | 否 | — | 包含 Redis 密码的环境变量名 |
-
-**轮换步骤**：
-
-1. 执行 `CekRotateTool`，自动生成新 CEK 并重加密所有密文配置
-2. 将 `config.center.cek.current-version` 更新为新版本号
-3. 滚动重启服务（过渡期内新旧版本 CEK 均可解密，不影响在线服务）
-4. 24 小时后确认所有实例已使用新版本，可删除旧版本 CEK：`redis-cli DEL my-service:cek:1`
-
----
-
-## 11. 多环境隔离
-
-### 11.1 单机模式（推荐中小规模）
-
-通过 Redis DB 编号隔离不同环境，默认映射：
-
-| 环境 | Redis DB |
-|------|---------|
-| prod | 0 |
-| staging | 1 |
-| test | 2 |
-
-```yaml
-config:
-  center:
-    env: staging              # 当前环境标识，与 env-db-mapping 中的 key 对应
-    env-db-mapping:           # 各环境到 Redis DB 编号的映射，可按需自定义
-      prod: 0                 # 生产环境使用 DB 0
-      staging: 1              # 预发环境使用 DB 1
-      test: 2                 # 测试环境使用 DB 2
-      dev: 3                  # 开发环境使用 DB 3（自定义扩展）
-```
-
-### 11.2 Cluster 模式
-
-Redis Cluster 不支持多 DB，通过 Key 前缀隔离：
-
-```yaml
-config:
-  center:
-    cluster-mode: true    # 开启 Cluster 模式，Redis Key 格式切换为 {env}:{namespace}:{key}
-    env: prod             # 当前环境标识，作为 Redis Key 的第一段前缀
-    # Key 示例：prod:my-service:db.password
-    # 注意：Cluster 模式下 env-db-mapping 不生效，强制使用 DB 0
-```
-
-### 11.3 禁用配置中心
-
-在特定环境（如本地开发）可完全禁用配置中心，回退到 `application.yml` 本地配置：
-
-```yaml
-config:
-  center:
-    enabled: false    # 完全禁用配置中心，所有注解失效，回退到本地 application.yml
+[CONFIG-AUDIT] time=2024-01-01T10:00:00Z source=KEYSPACE_NOTIFY namespace=my-app key=pay.timeout result=SUCCESS before=5000 after=3000
 ```
 
 ---
 
-## 12. 常见问题
+## 十三、自定义持久化扩展
 
-**Q：服务启动报错 `config.center.namespace 未配置`**
-
-A：确保 `application.yml` 中配置了 `spring.application.name` 或显式设置 `config.center.namespace`。namespace 为空会导致所有 Redis Key 格式错误，配置全部读不到。
-
----
-
-**Q：`@ConfigValue` 字段值始终为 null**
-
-A：检查以下几点：
-1. 字段是否声明为 `volatile`
-2. Redis Key 是否正确（格式：`{namespace}:{key}`，可用 `redis-cli KEYS "my-service:*"` 确认）
-3. 健康检查端点确认 Redis 连接正常
-4. 启动日志中是否有 `配置中心启动完成` 字样
-
----
-
-**Q：加密配置解密失败，报 `所有版本 CEK 均无法解密`**
-
-A：可能原因：
-1. 根密钥文件路径未正确配置（检查 `config.root.key.path` 系统属性）
-2. 根密钥文件被替换或损坏（与加密时使用的根密钥不一致）
-3. `cek.current-version` 与 Redis 中实际存储的 CEK 版本不匹配
-
----
-
-**Q：Redis 不可用时服务是否会崩溃**
-
-A：不会。Redis 不可用时配置中心自动降级到本地 YAML 缓存，服务继续使用上次成功同步的配置值运行。后台探活线程每 30 秒尝试重连，恢复后自动切回 Redis。
-
----
-
-**Q：如何确认 Keyspace Notification 是否生效**
-
-A：查看健康检查端点中的 `keyspaceNotificationEnabled` 字段，或查看启动日志中是否有 `Redis Keyspace Notification 监听已启动` 字样。若未生效，服务会退化为纯定时轮询模式（每 30 秒同步一次），功能不受影响，仅实时性降低。
-
----
-
-**Q：`@EagerValue` 和 `@ConfigValue` 能同时标注同一个 key 吗**
-
-A：可以，但通常没有必要。`@EagerValue` 负责在启动前将值注入 `Environment`（供 `@Value` 读取），`@ConfigValue` 负责将值注入 Bean 字段并支持动态刷新。如果连接类配置需要动态刷新（如动态切换数据源），可以同时使用，但需要业务代码自行处理连接池的重建逻辑。
-
----
-
-**Q：如何自定义配置源（custom 源）**
-
-A：实现 `ConfigPersistent` 接口并注册为 Spring Bean，设置 `order()` 返回值小于 100（内置 `LocalYamlPersistent` 的 order 为 100）：
+实现 `ConfigPersistent` 接口，声明为 Spring Bean 即可自动注册到加载链：
 
 ```java
 @Component
-public class MyCustomPersistent implements ConfigPersistent {
+public class MysqlConfigPersistent implements ConfigPersistent {
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Override
     public String load(String namespace, String key) {
-        // 从自定义来源（如数据库、Consul 等）读取配置
-        return myConfigStore.get(namespace + ":" + key);
+        try {
+            return jdbcTemplate.queryForObject(
+                "SELECT value FROM config WHERE namespace=? AND key=?",
+                String.class, namespace, key);
+        } catch (EmptyResultDataAccessException e) {
+            return null;
+        }
     }
 
     @Override
     public void save(String namespace, String key, String value) {
-        // 可选实现
+        jdbcTemplate.update(
+            "INSERT INTO config(namespace, key, value) VALUES(?,?,?) " +
+            "ON DUPLICATE KEY UPDATE value=?",
+            namespace, key, value, value);
     }
 
     @Override
     public void delete(String namespace, String key) {
-        // 可选实现
+        jdbcTemplate.update(
+            "DELETE FROM config WHERE namespace=? AND key=?",
+            namespace, key);
     }
 
     @Override
     public int order() {
-        return 50; // 小于 100，优先于本地 YAML 缓存
+        return 50;  // 优先级高于本地 YAML（order=100），低于 Redis
     }
 }
 ```
 
 ---
 
-*如有问题，请查看应用日志中 `config.center` 相关输出，或检查审计日志（Logger 名称：`config.center.audit`）。*
+## 十四、常见问题
+
+**Q：启动报错 "niming.lite.config.center.namespace 未配置"**
+
+A：请确保 `spring.application.name` 或 `niming.lite.config.center.namespace` 已配置，且值不为空字符串或 `"null"`。
+
+**Q：启动报错 "以下配置项缺失且无默认值"**
+
+A：Redis 中对应的 Key 不存在，且注解未设置 `defaultValue`。请先向 Redis 写入配置，或为注解添加默认值。
+
+**Q：配置变更后没有实时生效**
+
+A：检查 Redis 是否开启了 Keyspace Notification。执行 `redis-cli CONFIG SET notify-keyspace-events KEA` 开启，或等待定时同步（默认 30 秒）。
+
+**Q：@EagerValue 标注的配置没有生效**
+
+A：确认 `@EagerValue` 字段所在类与 Spring Boot 主类在同一包或子包下（扫描范围限制）。也可通过 `niming.lite.config.center.eager-keys` 配置项补充额外的 key。
+
+**Q：加密配置解密失败**
+
+A：检查根密钥文件路径（`-Dconfig.root.key.path`）是否正确，文件是否存在且权限为 400；检查 `niming.lite.config.center.cek.current-version` 是否与 Redis 中的 CEK 版本一致。
+
+**Q：加密接口返回 400 Bad Request**
+
+A：最常见原因是启动时未传入 `-Dconfig.root.key.path` JVM 参数，或根密钥文件路径不存在。请确认启动命令中 `-Dconfig.root.key.path` 在 `-jar` 之前，且指向的文件实际存在。
+
+**Q：保存 JSON 类型配置时报错**
+
+A：从 1.4.0 起，`type=JSON` 的配置值会进行严格 JSON 语法校验。请确认 value 是合法的 JSON 字符串，注意不能包含全角逗号（`，`）、全角括号等非标准字符。
+
+**Q：如何禁用配置中心（如单元测试）**
+
+A：在测试配置中添加 `niming.lite.config.center.enabled=false`，配置中心将完全不启动。
+
+**Q：Redis 密码如何安全传入**
+
+A：通过环境变量注入，在 `application.yml` 中使用占位符：
+
+```yaml
+niming:
+  lite:
+    config:
+      center:
+        redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}
+```
+
+启动时设置环境变量：`export CONFIG_CENTER_REDIS_PASSWORD=your-password`
+
+**Q：管理后台如何切换到不同环境的配置**
+
+A：点击管理后台右上角「✏️ 切换」按钮，在弹窗中修改 Namespace 和/或环境（env），确认后立即生效，配置列表自动刷新。无需重启服务。
+
+**Q：管理后台如何查看加密配置的明文**
+
+A：在配置列表中，加密类型的配置行会显示「查看明文」按钮，点击后弹窗展示解密后的明文及密文原文，支持一键复制明文。
+
+---
+
+## 十五、注意事项
+
+- 所有使用 `@ConfigValue` / `@EncryptedValue` 的字段必须声明为 `volatile`
+- 根密钥文件不得提交到代码仓库，建议通过密钥管理系统（KMS）或 Secret 管理工具分发
+- Redis 密码、根密钥路径等敏感信息不得明文写入配置文件，应通过环境变量注入
+- `@EagerValue` 适用于连接类配置（数据库、Redis、MQ 等），普通业务配置使用 `@ConfigValue`
+- CEK 轮换建议在业务低峰期执行，轮换期间保持旧版本 CEK 至少 24 小时后再删除
+- 配置中心使用独立的 Redis 连接工厂，与宿主工程的 Redis 连接互不干扰
+- 管理后台仅供内部运维使用，生产环境建议通过网络层（VPN/防火墙）限制访问，不要暴露到公网
+- Redis Value 统一存储为 ConfigMeta JSON 格式，推荐通过管理后台写入；直接用 redis-cli 写入时需自行构建完整 JSON

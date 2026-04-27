@@ -1,0 +1,29 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: niming-lite-config-center-manager
+  # 禁用 Spring Boot 自动配置的 Redis（使用自定义连接）
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+
+niming:
+  lite:
+    config:
+      center:
+        redis-host: 127.0.0.1
+        redis-port: 6379
+        redis-password: ""
+        redis-db: 3
+        namespace: default
+        env: prod
+        cluster-mode: false
+        cek:
+          current-version: 1
+
+logging:
+  level:
+    study.niming.lite.config.center: INFO

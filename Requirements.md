@@ -1,225 +1,176 @@
-# 轻量级配置中心 — 需求文档
+# 轻量级配置中心 · 需求文档
 
-> 版本：1.2.0 | 状态：已完成
+**项目名称**：niming-lite-config-center  
+**版本**：1.4.0  
+**Maven 坐标**（多模块）：
 
----
-
-## 目录
-
-1. [背景与目标](#1-背景与目标)
-2. [术语定义](#2-术语定义)
-3. [功能需求](#3-功能需求)
-4. [非功能需求](#4-非功能需求)
-5. [约束与边界](#5-约束与边界)
-
----
-
-## 1. 背景与目标
-
-### 1.1 背景
-
-在微服务架构下，各服务的运行参数（超时时间、功能开关、限流阈值等）和敏感配置（数据库密码、第三方密钥等）分散在各自的 `application.yml` 中，存在以下问题：
-
-- **变更成本高**：修改任何配置都需要重新打包、发布、重启服务，发布窗口受限
-- **安全风险大**：数据库密码、API 密钥等敏感信息以明文形式存在于代码仓库和配置文件中，存在泄露风险
-- **管理混乱**：多环境（开发、测试、预发、生产）配置分散，容易出现环境配置错用的问题
-- **缺乏审计**：配置变更无记录，出现问题时难以追溯
-
-### 1.2 目标
-
-构建一个轻量级配置中心 Spring Boot Starter，满足以下核心目标：
-
-- 配置集中存储，支持运行时动态变更，无需重启服务
-- 敏感配置加密存储，业务代码无感知地使用明文
-- 连接类配置（数据库、ES、MQ 等）在服务启动时即可正确加载
-- Redis 不可用时服务可降级运行，不因配置中心故障导致业务中断
-- 以 Spring Boot Starter 形式交付，业务方零侵入接入
+| 模块 | artifactId | 说明 |
+|------|-----------|------|
+| 父 POM | `niming-lite-config-center` | 多模块聚合，统一版本管理 |
+| 公共模块 | `niming-lite-config-center-common` | 共享数据模型：ConfigMeta、DataType，无 Spring 依赖 |
+| 安全模块 | `niming-lite-config-center-security` | AES-256 加解密、CEK 管理 |
+| 核心模块 | `niming-lite-config-center-core` | Spring Boot Starter，配置注入与动态刷新 |
+| 管理后台 | `niming-lite-config-center-manager` | 独立 Web 服务，提供配置管理 UI 与 REST API |
 
 ---
 
-## 2. 术语定义
+## 一、背景与目标
 
-| 术语 | 说明 |
-|------|------|
-| Namespace | 命名空间，用于隔离不同服务的配置，默认取 `spring.application.name` |
-| ConfigKey | 配置键，不含 namespace 前缀，如 `order.timeout.ms` |
-| Redis Key | 实际存储在 Redis 中的完整键，格式为 `{namespace}:{key}` 或 `{env}:{namespace}:{key}` |
-| RootKey | 根密钥，32 字节随机数，存储在服务器本地文件，用于加密 CEK |
-| CEK | 配置加密密钥（Content Encryption Key），存储在 Redis（密文），用于加密实际配置值 |
-| 密文格式 | `v1:{Base64(IV)}:{Base64(CipherText)}`，AES-256-CBC 加密 |
-| EagerValue | 需要在 Bean 初始化前就绪的连接类配置 |
-| 降级 | Redis 不可用时，自动切换到本地 YAML 缓存读取配置 |
+在微服务架构中，各服务存在大量需要在运行时动态调整的配置参数，例如限流阈值、开关标志、第三方服务密钥等。传统做法是将配置写死在 `application.yml` 中，每次修改都需要重新打包部署，效率低且风险高。
 
----
+本项目旨在提供一个**轻量级、零侵入、开箱即用**的分布式配置中心解决方案，以 Redis 为配置存储后端，满足以下核心目标：
 
-## 3. 功能需求
-
-### 3.1 配置存储与读取
-
-**FR-01 集中存储**
-配置以 Key-Value 形式存储在 Redis 中，Key 格式为 `{namespace}:{configKey}`，Value 为配置值字符串（明文或密文）。
-
-**FR-02 普通配置注入**
-提供 `@ConfigValue` 注解，标注在 Bean 字段上，服务启动后自动将 Redis 中对应的配置值注入该字段。支持以下字段类型：`String`、`Integer`/`int`、`Long`/`long`、`Boolean`/`boolean`、任意 POJO（JSON 反序列化）。
-
-**FR-03 默认值支持**
-`@ConfigValue` 和 `@EncryptedValue` 均支持 `defaultValue` 属性。配置不存在时使用默认值，不触发启动失败。
-
-**FR-04 主动查询**
-提供 `ConfigContext` 接口，支持业务代码主动查询配置值，适用于 Prototype Bean 或无法使用注解注入的场景。接口方法包括 `get(key)`、`get(key, defaultValue)`、`getSecure(key)`、`exists(key)`。
-
-### 3.2 加密配置
-
-**FR-05 加密存储**
-敏感配置（数据库密码、第三方密钥等）以密文形式存储在 Redis，密文格式为 `v1:{Base64(IV)}:{Base64(CipherText)}`，采用 AES-256-CBC 算法。
-
-**FR-06 透明解密注入**
-提供 `@EncryptedValue` 注解，组件自动完成"读取密文 → AES 解密 → 注入明文"全流程，业务代码直接使用明文，无需关心加密细节。
-
-**FR-07 双层密钥体系**
-采用 RootKey + CEK 双层密钥体系：RootKey 存储在服务器本地文件（权限 400），CEK 以 RootKey 加密后存储在 Redis。CEK 支持版本化管理，便于轮换。
-
-**FR-08 CEK 版本化轮换**
-支持 CEK 版本升级，轮换时自动重加密所有历史密文配置。过渡期内同时支持新旧版本 CEK 解密（最多兼容 2 个旧版本），保证滚动发布期间各实例均可正常工作。
-
-**FR-09 加密工具**
-提供命令行工具 `ConfigEncryptTool`，运维人员可对明文进行加密，产出可直接写入 Redis 的密文。明文通过环境变量传入，不在命令行参数中出现，防止进程列表泄露。
-
-**FR-10 CEK 轮换工具**
-提供命令行工具 `CekRotateTool`，自动完成新 CEK 生成、历史密文重加密、版本提示更新全流程。使用 Redis SCAN 命令分批扫描，不阻塞 Redis 正常服务。
-
-**FR-11 根密钥生成工具**
-提供命令行工具 `RootKeyGenTool`，生成 32 字节随机根密钥文件，自动设置文件权限为 400。
-
-### 3.3 动态刷新
-
-**FR-12 Keyspace Notification 实时刷新**
-订阅 Redis Keyspace Notification，当配置 Key 发生 `SET` 或 `DEL` 操作时，实时触发对应 Bean 字段的热更新，无需重启服务。
-
-**FR-13 定时全量同步**
-作为 Keyspace Notification 的兜底机制，按可配置的间隔（默认 30 秒）执行全量配置同步，保证最终一致性。
-
-**FR-14 刷新失败重试**
-刷新失败时自动进行指数退避重试，最多重试 3 次，间隔依次为 1s、2s、4s。重试在独立线程池中异步执行，不阻塞 Keyspace 监听线程。
-
-**FR-15 Keyspace Notification 降级**
-若 Redis 未开启 Keyspace Notification，组件自动退化为纯定时轮询模式，功能不受影响，仅实时性降低。
-
-### 3.4 连接类配置优先加载
-
-**FR-16 @EagerValue 注解**
-提供 `@EagerValue` 注解，标注需要在 Spring Bean 初始化之前就绪的连接类配置字段（数据库地址/密码、ES 地址、MQ 连接参数等）。
-
-**FR-17 EnvironmentPostProcessor 阶段加载**
-`@EagerValue` 标注的配置在 Spring `prepareEnvironment()` 阶段（早于 `refreshContext()`）同步从 Redis 拉取，注册到 Spring `Environment`，使数据库连接池等 Bean 初始化时可通过标准 `@Value("${key}")` 读取到正确值。
-
-**FR-18 EagerValue 加密支持**
-`@EagerValue` 支持 `encrypted = true` 属性，标记该配置为密文，组件自动解密后再注入 `Environment`。
-
-**FR-19 EagerValue 降级策略**
-EagerValue 加载优先级：Redis → 本地 YAML 缓存 → `defaultValue`。三者均无值时启动直接失败，快速暴露问题。
-
-### 3.5 高可用降级
-
-**FR-20 本地 YAML 缓存**
-每次从 Redis 成功读取配置后，自动同步到本地 YAML 文件（`~/.config-center/cache/`）。普通配置和加密配置分文件存储（`config-plain.yml` / `config-secure.yml`）。
-
-**FR-21 Redis 熔断与自动恢复**
-Redis 发生异常时自动标记为不可用，降级读取本地缓存。后台探活线程每 30 秒发起 PING 探测，成功后自动恢复，避免瞬时抖动导致永久降级。
-
-**FR-22 原子文件写入**
-本地缓存文件采用"写临时文件 + 原子 rename"策略，进程崩溃时不产生损坏的缓存文件，降级缓存始终可读。
-
-**FR-23 自定义配置源**
-支持业务方实现 `ConfigPersistent` 接口注入自定义配置源（如数据库、Consul 等），通过 `order()` 控制加载优先级。
-
-### 3.6 启动校验
-
-**FR-24 必填配置检查**
-服务启动时（`ContextRefreshedEvent` 阶段）自动扫描所有 Bean 字段，对无默认值的 `@ConfigValue` / `@EncryptedValue` 字段检查配置是否存在，缺失则抛出异常，启动失败，给出明确的缺失 Key 列表。
-
-**FR-25 类型转换校验**
-启动时同步校验配置值能否成功转换为目标字段类型，转换失败且无默认值时启动失败。
-
-**FR-26 Namespace 校验**
-启动时校验 `namespace` 不为空且不为字符串 `"null"`，否则快速失败并给出明确错误信息。
-
-### 3.7 审计日志
-
-**FR-27 配置变更审计**
-每次配置注入或刷新均记录审计日志，包含时间、来源（Keyspace 通知 / 定时同步 / 启动加载）、Key、变更结果。
-
-**FR-28 敏感信息脱敏**
-加密配置（`@EncryptedValue`）的审计日志只记录 Key 名称，不记录任何值（包括密文）。普通配置的值超过 200 字符时自动截断，防止大型 JSON 撑爆日志文件。
-
-### 3.8 健康检查
-
-**FR-29 Actuator 健康端点**
-集成 Spring Boot Actuator，暴露配置中心健康状态，包含 Redis 连接状态、是否降级、上次同步时间、同步结果、CEK 版本、Keyspace Notification 是否启用等信息。
-
-### 3.9 多环境隔离
-
-**FR-30 单机模式环境隔离**
-通过 Redis DB 编号隔离不同环境（默认：prod→DB0，staging→DB1，test→DB2），支持自定义映射。
-
-**FR-31 Cluster 模式环境隔离**
-Redis Cluster 模式下通过 Key 前缀隔离（格式：`{env}:{namespace}:{key}`），不依赖多 DB。
-
-**FR-32 禁用开关**
-支持通过 `config.center.enabled=false` 完全禁用配置中心，回退到本地 `application.yml`，适用于本地开发场景。
+- 无需搭建独立的配置中心服务，引入 Starter 即可使用
+- 支持配置热更新，变更后秒级生效，无需重启服务
+- 支持敏感配置加密存储，业务代码无感知
+- Redis 不可用时自动降级，保障服务可用性
+- 提供完整的安全机制，防止密钥泄露
+- 提供可视化管理后台，支持配置的增删改查、加密操作与多环境切换
+- 配置值以结构化 JSON 格式存储，携带类型、描述、版本等元数据，便于管理与审计
 
 ---
 
-## 4. 非功能需求
+## 二、功能需求
 
-### 4.1 性能
+### 2.1 配置注入
 
-- **NFR-01** 配置读取命中内存缓存时，延迟应 < 1ms，不引入额外 Redis 网络开销
-- **NFR-02** 全量 Bean 扫描时，无目标注解的 Bean 通过快速过滤跳过，避免无效反射开销
-- **NFR-03** Redis SCAN 扫描（CEK 轮换工具）每批不超过 100 个 Key，不阻塞 Redis 正常服务
+**FR-01 普通配置注入**：支持通过 `@ConfigValue` 注解将 Redis 中的明文配置值注入到 Spring Bean 的字段中，字段类型支持 `String`、`Integer`、`Long`、`Boolean`、`Double` 等常用类型。
 
-### 4.2 可靠性
+**FR-02 加密配置注入**：支持通过 `@EncryptedValue` 注解注入加密配置，组件自动完成"读取密文 → AES-256 解密 → 注入明文"全流程，业务代码直接使用明文值。
 
-- **NFR-04** Redis 不可用时，服务应能基于本地缓存继续运行，不因配置中心故障导致业务中断
-- **NFR-05** 配置刷新失败时，保留字段旧值，不将 null 或错误值注入 Bean
-- **NFR-06** 本地缓存文件写入采用原子操作，进程崩溃不产生损坏文件
+**FR-03 优先加载配置**：支持通过 `@EagerValue` 注解标注需要在 Spring Bean 初始化之前就绪的配置字段（如数据库连接参数、Redis 连接参数等），在 `EnvironmentPostProcessor` 阶段同步从 Redis 拉取并注册到 Spring `Environment`，确保连接类 Bean 初始化时能拿到正确的值。
 
-### 4.3 安全性
+**FR-04 默认值支持**：所有注入注解均支持 `defaultValue` 属性，配置不存在或类型转换失败时使用默认值，空字符串表示无默认值。
 
-- **NFR-07** Redis 密码禁止明文写入配置文件，必须通过环境变量注入；内存中使用 `char[]` 存储，建立连接后立即清零
-- **NFR-08** 根密钥文件权限设置为 400，仅所有者可读
-- **NFR-09** 加密配置的明文值不得出现在任何日志中（包括审计日志、应用日志、异常堆栈）
-- **NFR-10** 加密工具的明文输入通过环境变量传入，不在命令行参数或进程列表中出现
-- **NFR-11** CEK 在内存中使用后立即清零（`Arrays.fill(cek, (byte) 0)`），减少内存暴露时间
-- **NFR-12** 根密钥采用短时内存缓存（5 分钟），平衡安全性与 I/O 性能
+**FR-05 编程式查询**：提供 `ConfigContext` 接口，支持通过代码主动查询配置值，适用于无法使用字段注入的场景（如 `@Prototype` Bean、动态 Key 查询）。
 
-### 4.4 可观测性
+### 2.2 动态刷新
 
-- **NFR-13** 提供 Actuator 健康端点，实时反映配置中心运行状态
-- **NFR-14** 审计日志使用独立 Logger（`config.center.audit`），支持通过日志框架配置输出到独立文件
-- **NFR-15** 关键操作（启动完成、Redis 熔断/恢复、配置刷新失败）均有明确的日志输出
+**FR-06 实时刷新**：通过 Redis Keyspace Notification 监听配置变更事件，在 Redis 中修改配置后，相关 Bean 字段秒级自动更新，无需重启服务。
 
-### 4.5 可维护性
+**FR-07 定时全量同步**：除实时监听外，支持配置定时全量同步间隔（默认 30 秒），作为 Keyspace 通知的兜底机制，防止通知丢失导致配置不一致。
 
-- **NFR-16** 以 Spring Boot Starter 形式交付，业务方只需添加依赖和最小化配置即可接入，无需修改现有代码
-- **NFR-17** 支持通过 `config.center.enabled=false` 一键禁用，不影响本地开发
-- **NFR-18** 提供完整的命令行运维工具（根密钥生成、配置加密、CEK 轮换），运维操作有据可查
+**FR-08 变更回调**：支持通过 `@OnConfigChanged` 注解标注无参方法，当指定配置 Key 发生变更时，在字段刷新完成后自动调用该方法，适合用于重建依赖配置的客户端对象（如重建支付 SDK 客户端）。
+
+**FR-09 配置驱动持有者**：提供 `AbstractConfigDrivenHolder<T>` 抽象基类，业务方继承并实现 `buildInstance()` 方法，配置中心在配置变更后自动重建持有对象，无需手动监听变更。
+
+### 2.3 加密安全
+
+**FR-10 两级密钥体系**：采用 RootKey → CEK（配置加密密钥）两级密钥体系。RootKey 存储在本地文件系统，CEK 由 RootKey 加密后存储在 Redis，实际配置值由 CEK 加密。
+
+**FR-11 CEK 版本管理**：支持 CEK 版本号管理，轮换时新旧版本并存，保证滚动发布期间各实例均可正常解密。
+
+**FR-12 CEK 轮换**：提供 `CekRotateTool` 命令行工具，自动完成新 CEK 生成、历史密文重加密、版本号提示更新全流程。
+
+**FR-13 配置加密工具**：提供 `ConfigEncryptTool` 命令行工具，运维人员可用其将明文配置加密为密文，再写入 Redis。明文通过环境变量传入，不在命令行中直接传值，防止进程列表泄露。
+
+**FR-14 根密钥生成工具**：提供 `RootKeyGenTool` 命令行工具，生成 32 字节随机根密钥文件，自动设置文件权限为 400。
+
+### 2.4 高可用与降级
+
+**FR-15 本地 YAML 降级缓存**：Redis 成功读取配置后，自动同步到本地 YAML 文件（`~/.niming-lite-config-center/cache/`）。Redis 不可用时，自动降级到本地缓存，保障服务可用性。
+
+**FR-16 Redis 熔断与自动恢复**：Redis 连接异常时立即标记不可用并降级，后台探活线程每 30 秒发起 PING 探测，成功后自动恢复，避免瞬时抖动导致永久降级。
+
+**FR-17 内存读缓存**：Redis 成功读取后写入内存缓存，后续读取优先命中缓存，降低 Redis 读压力；Keyspace 通知或定时同步触发时主动刷新缓存。
+
+**FR-18 自定义持久化扩展**：提供 `ConfigPersistent` 扩展接口，业务方可实现自定义配置源（如 MySQL、Nacos），声明为 Spring Bean 后自动注册到加载链，通过 `order()` 控制优先级。
+
+### 2.5 启动校验
+
+**FR-19 必填配置校验**：应用启动时全量扫描所有 Bean 字段，对无默认值的必填配置执行存在性校验，缺失时快速失败并给出明确错误信息，避免带着错误配置启动后在运行时才暴露问题。
+
+**FR-20 Namespace 校验**：`niming.lite.config.center.namespace` 为空或值为字符串 `"null"` 时，启动直接失败，给出明确错误提示。
+
+**FR-21 EagerValue 快速失败**：`@EagerValue` 标注的必填配置在 Redis 和本地缓存中均不存在且无默认值时，启动直接失败。
+
+### 2.6 可观测性
+
+**FR-22 健康检查端点**：集成 Spring Boot Actuator，提供 `/actuator/health` 健康检查，暴露 Redis 连接状态、是否降级、上次同步时间、CEK 版本等信息。
+
+**FR-23 审计日志**：配置变更时记录审计日志（变更来源、Key、变更前后值），使用独立 Logger `niming.lite.config.center.audit`，可通过日志框架配置输出到独立文件。加密配置只记录 Key，不记录任何值，防止审计日志成为泄露渠道。
+
+### 2.7 多环境隔离
+
+**FR-24 单机多 DB 隔离**：非 Cluster 模式下，通过 `env-db-mapping` 配置不同环境（prod/staging/test）对应不同 Redis DB 编号，实现环境隔离。
+
+**FR-25 Cluster 模式 Key 隔离**：Cluster 模式下，Redis Key 格式切换为 `env:namespace:key`，通过 Key 前缀实现环境隔离。
+
+### 2.8 结构化配置存储（ConfigMeta）
+
+**FR-26 结构化 Value 格式**：Redis 中的配置值不再存储裸字符串，而是存储 JSON 格式的 `ConfigMeta` 对象，包含以下字段：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `value` | String | 配置的实际值（明文或密文） |
+| `type` | String | 数据类型，取值为 `DataType` 枚举名称 |
+| `desc` | String | 配置说明，可为空 |
+| `encrypted` | boolean | 是否为加密配置 |
+| `version` | int | 版本号，每次保存自动递增 |
+| `updatedAt` | String | 最后更新时间（ISO-8601 格式） |
+| `updatedBy` | String | 最后更新人，可为空 |
+
+**FR-27 DataType 枚举**：支持以下数据类型，由 `DataType` 枚举定义：`STRING`、`INTEGER`、`LONG`、`BOOLEAN`、`DOUBLE`、`FLOAT`、`JSON`。
+
+**FR-28 JSON 类型严格校验**：当 `type` 为 `JSON` 时，保存前必须对 `value` 进行严格的 JSON 语法校验（使用 Jackson `ObjectMapper.readTree()` 真正解析），拒绝任何非法 JSON，包括含有全角逗号（`，`）等非标准字符的字符串。
+
+### 2.9 管理后台（manager 模块）
+
+**FR-30 配置列表查看**：管理后台提供配置列表页面，展示当前 namespace 下所有配置的 Key、Value（密文显示完整密文原文）、数据类型（DataType）、说明（desc）、版本号（version）、加密状态。
+
+**FR-31 配置增删改**：支持通过 Web 界面新增、编辑、删除配置项，保存时可指定数据类型（type）和说明（desc），并可选择是否自动加密。
+
+**FR-32 密文查看明文**：对于加密类型的配置，提供「查看明文」操作，调用后端解密接口实时解密并展示明文，同时展示密文原文，支持一键复制明文。
+
+**FR-33 加密工具**：管理后台内置加密工具，输入明文后调用后端接口生成密文，支持一键复制密文，便于手动写入 Redis。
+
+**FR-34 Namespace / 环境动态切换**：管理后台支持在不重启服务的情况下，通过界面切换当前操作的 namespace 和环境（env），切换后配置列表立即刷新，展示目标 namespace/env 下的配置。
+
+**FR-35 管理后台 REST API**：所有管理操作均通过 REST API 提供，HTTP 方法仅使用 GET 和 POST，接口列表如下：
+
+| 接口 | 方法 | 说明 |
+|------|------|------|
+| `/api/health` | GET | 健康检查，返回 Redis 状态、namespace、env、CEK 版本 |
+| `/api/context` | GET | 获取当前 namespace / env / clusterMode |
+| `/api/context` | POST | 动态切换 namespace 和/或 env |
+| `/api/configs` | GET | 获取当前 namespace 下所有配置（返回完整 ConfigMeta） |
+| `/api/configs/{key}` | GET | 获取单个配置（返回完整 ConfigMeta） |
+| `/api/configs/{key}/save` | POST | 新增或更新配置，请求体含 value/type/desc/encrypted 字段 |
+| `/api/configs/{key}/delete` | POST | 删除配置 |
+| `/api/configs/{key}/encrypt` | POST | 加密明文并写入 Redis（以 ConfigMeta 格式存储） |
+| `/api/configs/{key}/decrypt` | POST | 解密指定 key 的密文，返回明文（不修改 Redis） |
+| `/api/configs/{key}/ciphertext` | POST | 仅加密明文并返回密文，不写入 Redis |
+| `/api/encrypt` | POST | 加密明文，返回密文（不写入 Redis，兼容旧接口） |
+| `/api/cek/version` | GET | 查询当前 CEK 版本 |
+| `/api/cek/init` | POST | 初始化 CEK（若不存在则生成） |
 
 ---
 
-## 5. 约束与边界
+## 三、非功能需求
 
-### 5.1 技术约束
+**NFR-01 零侵入**：通过 `spring.factories` 自动装配，业务方只需引入依赖，无需手动注册任何 Bean 或配置类。
 
-- 运行环境：Java 8+，Spring Boot 2.x
-- 配置存储：依赖 Redis（单机或 Cluster），不支持其他存储后端
-- 加密算法：AES-256-CBC，密钥长度固定 32 字节，不支持其他算法（可通过版本前缀 `v1` 扩展）
-- 动态刷新实时性：依赖 Redis Keyspace Notification，Redis 未开启时退化为定时轮询（最大延迟等于 `sync-interval-seconds`）
+**NFR-02 可禁用**：支持通过 `niming.lite.config.center.enabled=false` 完全禁用配置中心，不影响宿主工程正常启动。
 
-### 5.2 不在范围内
+**NFR-03 独立 Redis 连接**：配置中心使用独立的 Redis 连接工厂（`configCenterRedisConnectionFactory`），与宿主工程的 Redis 连接完全隔离，互不干扰。
 
-- 不提供配置管理 Web 控制台（配置的写入通过 `redis-cli` 或运维工具完成）
-- 不支持配置版本历史和回滚（需借助 Redis 外部备份实现）
-- 不支持配置变更的审批流程
-- `@EagerValue` 标注的配置不支持动态刷新（启动时一次性加载）
-- 不支持 Redis Sentinel 模式（支持单机和 Cluster）
+**NFR-04 密码安全**：Redis 密码通过 `char[]` 存储，建立连接后立即清零；根密钥使用后立即清零，不以 `String` 形式存储，防止 JVM 字符串常量池泄露。
+
+**NFR-05 刷新失败重试**：配置刷新失败时最多重试 3 次，采用指数退避（1s/2s/4s），重试在独立后台线程池中异步执行，不阻塞 Keyspace 监听线程。
+
+**NFR-06 父子容器安全**：使用 `AtomicBoolean` 防止 `ContextRefreshedEvent` 在父子容器场景下被触发多次，导致重复初始化。
+
+**NFR-07 兼容性**：支持 Java 8+，Spring Boot 2.x。
+
+---
+
+## 四、约束与边界
+
+- 配置存储后端固定为 Redis，不支持其他存储（可通过 `ConfigPersistent` 扩展）
+- 加密算法固定为 AES-256-CBC，密文格式为 `v1:{Base64(IV)}:{Base64(CipherText)}`
+- 根密钥文件必须为 32 字节，建议权限设置为 400；路径通过 JVM 参数 `-Dconfig.root.key.path` 指定
+- `@EagerValue` 仅支持 `String` 类型字段（注册到 Environment 后由 Spring 完成类型转换）
+- 定时同步和 Keyspace 监听为互补机制，建议同时启用
+- CEK 轮换期间最多兼容回退 2 个旧版本
+- 管理后台 REST API 仅使用 GET 和 POST 两种 HTTP 方法
+- Redis Value 统一存储为 `ConfigMeta` JSON 格式
