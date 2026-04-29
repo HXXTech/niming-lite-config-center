@@ -9,21 +9,18 @@ import org.springframework.core.annotation.Order;
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.MutablePropertySources;
-import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
-import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
-import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import study.niming.lite.config.center.annotation.EagerValue;
 import study.niming.lite.config.center.common.ConfigMeta;
 import study.niming.lite.config.center.security.AesSecureTool;
-import study.niming.lite.config.center.security.CekManager;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -125,9 +122,14 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             java.util.Enumeration<java.net.URL> resources = cl.getResources(packagePath);
             while (resources.hasMoreElements()) {
                 java.net.URL url = resources.nextElement();
-                if ("file".equals(url.getProtocol())) {
+                String protocol = url.getProtocol();
+                if ("file".equals(protocol)) {
                     scanDirectory(new java.io.File(url.toURI()), basePackage, result, cl);
-                } else if ("jar".equals(url.getProtocol())) {
+                } else if ("jar".equals(protocol)) {
+                    scanJar(url, packagePath, result, cl);
+                } else if ("nested".equals(protocol)) {
+                    // Spring Boot 3.x fat jar 中的嵌套 jar 协议
+                    // 直接传入原始 URL，由 scanJar 的情形 A（nested: 分支）处理
                     scanJar(url, packagePath, result, cl);
                 }
             }
@@ -155,17 +157,75 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
     private void scanJar(java.net.URL url, String packagePath,
                          Set<EagerKeyMeta> result, ClassLoader cl) {
         try {
-            String jarPath = url.getPath();
-            int bangIdx = jarPath.indexOf('!');
-            if (bangIdx > 0) jarPath = jarPath.substring(0, bangIdx);
-            jarPath = jarPath.replace("file:", "");
-            try (java.util.jar.JarFile jar = new java.util.jar.JarFile(jarPath)) {
-                java.util.Enumeration<java.util.jar.JarEntry> entries = jar.entries();
-                while (entries.hasMoreElements()) {
-                    String name = entries.nextElement().getName();
-                    if (name.startsWith(packagePath) && name.endsWith(".class")) {
-                        String className = name.replace('/', '.').substring(0, name.length() - 6);
-                        inspectClass(className, result, cl);
+            String urlStr = url.toString();
+            // ── 情形 A：jar:nested:/outer.jar/!inner.jar!/pkg  (Spring Boot 3 fat jar 嵌套子模块)
+            // 需要：打开 outer.jar，读取 inner.jar entry 的字节流，再用 JarInputStream 遍历
+            if (urlStr.contains("nested:")) {
+                // urlStr 格式: jar:nested:/path/outer.jar/!BOOT-INF/lib/inner.jar!/com/foo
+                //          或: jar:nested:/path/outer.jar/!BOOT-INF/classes/!/com/foo
+                // 去掉 "jar:" 前缀，得到 nested:/path/outer.jar/!...
+                String nestedPart = urlStr.startsWith("jar:") ? urlStr.substring(4) : urlStr;
+                // 去掉 "nested:" 前缀，得到 /path/outer.jar/!BOOT-INF/lib/inner.jar!/com/foo
+                String withoutScheme = nestedPart.substring("nested:".length());
+
+                // 第一个 /! 之前是 outer jar 路径
+                int firstSep = withoutScheme.indexOf("/!");
+                if (firstSep < 0) return;
+                String outerJarPath = withoutScheme.substring(0, firstSep);
+                // 第一个 /! 之后是 "BOOT-INF/lib/inner.jar!/com/foo" 或 "BOOT-INF/classes/!/com/foo"
+                String rest = withoutScheme.substring(firstSep + 2); // 跳过 "/!"
+
+                try (java.util.jar.JarFile outerJar = new java.util.jar.JarFile(outerJarPath)) {
+                    // 判断是 BOOT-INF/classes 目录还是嵌套 jar
+                    int innerSep = rest.indexOf("!/");
+                    if (innerSep < 0) {
+                        // 没有 !/ 分隔符，说明是 BOOT-INF/classes 目录
+                        // 直接遍历 outer jar 里以 BOOT-INF/classes/packagePath 开头的 .class 条目
+                        String classesPrefix = rest.endsWith("/") ? rest : rest + "/";
+                        String fullPrefix = classesPrefix + packagePath;
+                        java.util.Enumeration<java.util.jar.JarEntry> entries = outerJar.entries();
+                        while (entries.hasMoreElements()) {
+                            String name = entries.nextElement().getName();
+                            if (name.startsWith(fullPrefix) && name.endsWith(".class")) {
+                                // 去掉 BOOT-INF/classes/ 前缀，得到 com/foo/Bar.class
+                                String relative = name.substring(classesPrefix.length());
+                                String className = relative.replace('/', '.').substring(0, relative.length() - 6);
+                                inspectClass(className, result, cl);
+                            }
+                        }
+                    } else {
+                        // 有 !/ 分隔符，innerJarEntry 是嵌套 jar 的路径
+                        String innerJarEntry = rest.substring(0, innerSep); // BOOT-INF/lib/inner.jar
+                        java.util.jar.JarEntry innerEntry = outerJar.getJarEntry(innerJarEntry);
+                        if (innerEntry != null) {
+                            try (java.io.InputStream is = outerJar.getInputStream(innerEntry);
+                                 java.util.jar.JarInputStream jis = new java.util.jar.JarInputStream(is)) {
+                                java.util.jar.JarEntry entry;
+                                while ((entry = jis.getNextJarEntry()) != null) {
+                                    String name = entry.getName();
+                                    if (name.startsWith(packagePath) && name.endsWith(".class")) {
+                                        String className = name.replace('/', '.').substring(0, name.length() - 6);
+                                        inspectClass(className, result, cl);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            // ── 情形 B：普通 jar:file:/path/outer.jar!/pkg  (非 fat jar 或 exploded 部署)
+            java.net.URLConnection conn = url.openConnection();
+            if (conn instanceof java.net.JarURLConnection) {
+                java.net.JarURLConnection jarConn = (java.net.JarURLConnection) conn;
+                try (java.util.jar.JarFile jar = jarConn.getJarFile()) {
+                    java.util.Enumeration<java.util.jar.JarEntry> entries = jar.entries();
+                    while (entries.hasMoreElements()) {
+                        String name = entries.nextElement().getName();
+                        if (name.startsWith(packagePath) && name.endsWith(".class")) {
+                            String className = name.replace('/', '.').substring(0, name.length() - 6);
+                            inspectClass(className, result, cl);
+                        }
                     }
                 }
             }
@@ -205,16 +265,18 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                                                      Set<EagerKeyMeta> eagerKeys) {
         Map<String, Object> result = new LinkedHashMap<>();
 
-        StringRedisTemplate redisTemplate = null;
-        CekManager cekManager = null;
-        LettuceConnectionFactory connectionFactory = null;
+        // EnvironmentPostProcessor 阶段 Lettuce 等第三方库可能尚未被 ClassLoader 加载，
+        // 改用原生 Socket 直接发送 Redis RESP 协议命令，零依赖。
+        RawRedisClient rawRedis = null;
+        // RawCekDecryptor 同样基于 RawRedisClient，零依赖 Spring Bean，
+        // 可在此阶段完成加密配置的 CEK 读取与解密。
+        RawCekDecryptor rawCekDecryptor = null;
         try {
-            connectionFactory = buildRedisConnection(cfg);
-            redisTemplate = new StringRedisTemplate(connectionFactory);
-            // 使用 RedisCekStore 适配 CekManager（方案 B）
-            RedisCekStore cekStore = new RedisCekStore(redisTemplate);
-            cekManager = new CekManager(cekStore, cfg.namespace, cfg.cekVersion);
-            log.info("EagerValue 加载：Redis 连接成功 {}:{}", cfg.redisHost, cfg.redisPort);
+            rawRedis = new RawRedisClient(cfg.redisHost, cfg.redisPort,
+                    cfg.redisPassword, cfg.redisDb, cfg.eagerTimeoutMs);
+            rawCekDecryptor = new RawCekDecryptor(rawRedis, cfg.namespace, cfg.cekVersion);
+            log.info("EagerValue 加载：Redis 原生连接成功 {}:{}/db{}",
+                    cfg.redisHost, cfg.redisPort, cfg.redisDb);
         } catch (Exception e) {
             log.warn("EagerValue 加载：Redis 连接失败，将降级到本地缓存。原因: {}", e.getMessage());
         }
@@ -227,10 +289,10 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         for (EagerKeyMeta meta : eagerKeys) {
             String value = null;
 
-            if (redisTemplate != null) {
+            if (rawRedis != null) {
                 try {
                     String redisKey = buildRedisKey(cfg, meta.key);
-                    String raw = redisTemplate.opsForValue().get(redisKey);
+                    String raw = rawRedis.get(redisKey);
                     if (raw != null) {
                         ConfigMeta cm = ConfigMeta.parse(raw);
                         value = (cm != null) ? cm.getValue() : null;
@@ -254,17 +316,18 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             }
 
             if (meta.encrypted && AesSecureTool.isCipherText(value)) {
-                if (cekManager != null) {
+                if (rawCekDecryptor != null) {
                     try {
-                        value = cekManager.decryptWithFallback(value);
+                        value = rawCekDecryptor.decrypt(value);
                     } catch (Exception e) {
                         log.error("EagerValue 解密失败，key={}，启动将失败", meta.key);
                         missingKeys.add(meta.key + " (解密失败: " + e.getMessage() + ")");
                         continue;
                     }
                 } else {
-                    log.error("EagerValue key={} 为加密配置，但 Redis 不可用无法获取 CEK，启动将失败", meta.key);
-                    missingKeys.add(meta.key + " (Redis 不可用，无法解密)");
+                    // rawRedis 连接失败，无法读取 CEK，加密配置无法解密，快速失败。
+                    log.error("EagerValue key={} 标注了 encrypted=true，但 Redis 连接不可用，无法读取 CEK 完成解密。", meta.key);
+                    missingKeys.add(meta.key + " (加密配置解密失败：Redis 不可用，无法读取 CEK)");
                     continue;
                 }
             }
@@ -273,8 +336,16 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             log.info("EagerValue 加载成功: key={}", meta.key);
         }
 
-        if (connectionFactory != null) {
-            try { connectionFactory.destroy(); } catch (Exception ignored) { }
+        // 清零 CEK 内存缓存，减少密钥在内存中的暴露时间
+        if (rawCekDecryptor != null) {
+            rawCekDecryptor.wipe();
+        }
+        if (rawRedis != null) {
+            try { rawRedis.close(); } catch (Exception ignored) { }
+        }
+        // 清零 Redis 密码 char[]，减少密码在内存中的暴露时间
+        if (cfg.redisPassword != null) {
+            Arrays.fill(cfg.redisPassword, '\0');
         }
 
         if (!missingKeys.isEmpty()) {
@@ -289,19 +360,142 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
 
     // ── 工具方法 ──────────────────────────────────────────────────────────────
 
-    private LettuceConnectionFactory buildRedisConnection(EagerLoadConfig cfg) {
-        RedisStandaloneConfiguration redisConfig = new RedisStandaloneConfiguration(
-                cfg.redisHost, cfg.redisPort);
-        redisConfig.setDatabase(cfg.redisDb);
-        if (cfg.redisPassword != null && !cfg.redisPassword.isEmpty()) {
-            redisConfig.setPassword(cfg.redisPassword);
+    /**
+     * 原生 Socket Redis 客户端，仅支持 SELECT、AUTH、GET 命令。
+     * 使用 RESP（Redis Serialization Protocol）协议，零第三方依赖。
+     * <p>
+     * 注意：直接操作字节流，避免 BufferedReader 字节/字符混用导致的协议错乱。
+     */
+    private static class RawRedisClient implements java.io.Closeable {
+        private final Socket socket;
+        private final OutputStream out;
+        private final InputStream rawIn;
+
+        RawRedisClient(String host, int port, char[] password, int db, int timeoutMs)
+                throws Exception {
+            socket = new Socket();
+            socket.connect(new java.net.InetSocketAddress(host, port), timeoutMs);
+            socket.setSoTimeout(timeoutMs);
+            out   = socket.getOutputStream();
+            rawIn = socket.getInputStream();
+            if (password != null && password.length > 0) {
+                // 将 char[] 转为 UTF-8 字节流发送 AUTH 命令，发完立即清零临时字节数组
+                byte[] pwdBytes = new String(password).getBytes(StandardCharsets.UTF_8);
+                try {
+                    sendCommandBytes("AUTH", pwdBytes);
+                } finally {
+                    Arrays.fill(pwdBytes, (byte) 0);
+                }
+                String authResp = readLine();
+                if (authResp == null || !authResp.startsWith("+")) {
+                    throw new Exception("Redis AUTH 失败: " + authResp);
+                }
+            }
+            if (db != 0) {
+                sendCommand("SELECT", String.valueOf(db));
+                String selResp = readLine();
+                if (selResp == null || !selResp.startsWith("+")) {
+                    throw new Exception("Redis SELECT " + db + " 失败: " + selResp);
+                }
+            }
         }
-        LettuceClientConfiguration clientConfig = LettuceClientConfiguration.builder()
-                .commandTimeout(Duration.ofMillis(cfg.eagerTimeoutMs))
-                .build();
-        LettuceConnectionFactory factory = new LettuceConnectionFactory(redisConfig, clientConfig);
-        factory.afterPropertiesSet();
-        return factory;
+
+        /** 发送 RESP 数组命令（字符串参数版，用于 SELECT / GET 等非敏感命令） */
+        private void sendCommand(String... args) throws Exception {
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            buf.write(("*" + args.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            for (String arg : args) {
+                byte[] argBytes = arg.getBytes(StandardCharsets.UTF_8);
+                buf.write(("$" + argBytes.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+                buf.write(argBytes);
+                buf.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            }
+            out.write(buf.toByteArray());
+            out.flush();
+        }
+
+        /**
+         * 发送含敏感字节参数的 RESP 命令（用于 AUTH）。
+         * <p>
+         * 调用方负责在 finally 块中清零 {@code sensitiveArg}，
+         * 本方法不持有该字节数组的引用，发送完成后即可清零。
+         *
+         * @param cmd          命令名称（如 "AUTH"）
+         * @param sensitiveArg 敏感参数字节数组（调用方负责清零）
+         */
+        private void sendCommandBytes(String cmd, byte[] sensitiveArg) throws Exception {
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            byte[] cmdBytes = cmd.getBytes(StandardCharsets.UTF_8);
+            // *2\r\n
+            buf.write(("*2\r\n").getBytes(StandardCharsets.UTF_8));
+            // $<cmdLen>\r\n<cmd>\r\n
+            buf.write(("$" + cmdBytes.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            buf.write(cmdBytes);
+            buf.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            // $<argLen>\r\n<arg>\r\n
+            buf.write(("$" + sensitiveArg.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            buf.write(sensitiveArg);
+            buf.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            byte[] frame = buf.toByteArray();
+            try {
+                out.write(frame);
+                out.flush();
+            } finally {
+                // 清零帧缓冲区，减少密码字节在内存中的暴露时间
+                Arrays.fill(frame, (byte) 0);
+            }
+        }
+
+        /** 从字节流读取一行（以 \r\n 结尾），返回不含 \r\n 的字符串 */
+        private String readLine() throws Exception {
+            java.io.ByteArrayOutputStream lineBuf = new java.io.ByteArrayOutputStream();
+            int prev = -1;
+            while (true) {
+                int b = rawIn.read();
+                if (b < 0) throw new Exception("Redis 连接提前关闭");
+                if (prev == '\r' && b == '\n') {
+                    // 去掉末尾的 \r
+                    byte[] bytes = lineBuf.toByteArray();
+                    return new String(bytes, 0, bytes.length - 1, StandardCharsets.UTF_8);
+                }
+                lineBuf.write(b);
+                prev = b;
+            }
+        }
+
+        /** 从字节流精确读取 len 个字节 */
+        private byte[] readBytes(int len) throws Exception {
+            byte[] buf = new byte[len];
+            int read = 0;
+            while (read < len) {
+                int r = rawIn.read(buf, read, len - read);
+                if (r < 0) throw new Exception("Redis 连接提前关闭，已读 " + read + "/" + len);
+                read += r;
+            }
+            return buf;
+        }
+
+        /** 执行 GET key，返回值或 null（key 不存在） */
+        String get(String key) throws Exception {
+            sendCommand("GET", key);
+            String line = readLine();
+            if (line == null) return null;
+            if (line.startsWith("-")) throw new Exception("Redis GET 错误: " + line);
+            if ("$-1".equals(line)) return null; // nil
+            if (line.startsWith("$")) {
+                int len = Integer.parseInt(line.substring(1));
+                byte[] data = readBytes(len);
+                // 消费末尾的 \r\n
+                readBytes(2);
+                return new String(data, StandardCharsets.UTF_8);
+            }
+            return null;
+        }
+
+        @Override
+        public void close() {
+            try { socket.close(); } catch (Exception ignored) { }
+        }
     }
 
     private String buildRedisKey(EagerLoadConfig cfg, String key) {
@@ -338,6 +532,111 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
 
     // ── 内部数据类 ────────────────────────────────────────────────────────────
 
+    /**
+     * EnvironmentPostProcessor 阶段专用 CEK 解密器。
+     * <p>
+     * 此阶段 Lettuce / StringRedisTemplate 尚未初始化，无法使用 {@code CekManager}。
+     * 本类直接复用已建立的 {@link RawRedisClient} 连接，通过 RESP 协议读取 CEK 密文，
+     * 再用 {@link study.niming.lite.config.center.security.RootKeyLoader} 加载根密钥解密 CEK，
+     * 最终用 CEK 解密业务配置值。整个过程零依赖 Spring Bean，与明文配置加载完全对称。
+     * <p>
+     * CEK 缓存：同一次启动过程中，同一版本的 CEK 只从 Redis 读取一次，后续复用内存副本，
+     * 使用完毕后立即清零，减少密钥在内存中的暴露时间。
+     */
+    private static class RawCekDecryptor {
+
+        private static final String CEK_KEY_PREFIX = "cek:";
+
+        private final RawRedisClient rawRedis;
+        private final String namespace;
+        private final int currentVersion;
+
+        /** CEK 内存缓存，key = 版本号，value = 明文 CEK 字节（使用后清零） */
+        private final java.util.Map<Integer, byte[]> cekCache = new java.util.HashMap<>();
+
+        RawCekDecryptor(RawRedisClient rawRedis, String namespace, int currentVersion) {
+            this.rawRedis = rawRedis;
+            this.namespace = namespace;
+            this.currentVersion = currentVersion;
+        }
+
+        /**
+         * 解密配置密文，优先使用当前版本 CEK，失败时依次回退最多 2 个旧版本（过渡期兼容）。
+         *
+         * @param cipherText 配置密文（{@code v1:...} 格式）
+         * @return 解密后的明文
+         * @throws Exception CEK 读取失败或所有版本均无法解密时抛出
+         */
+        String decrypt(String cipherText) throws Exception {
+            // 优先尝试当前版本
+            for (int v = currentVersion; v >= Math.max(1, currentVersion - 2); v--) {
+                byte[] cek = null;
+                try {
+                    cek = getCek(v);
+                    if (cek == null) continue;
+                    String plain = AesSecureTool.decrypt(cipherText, cek);
+                    if (v < currentVersion) {
+                        log.info("EagerValue 使用旧版本 CEK({}) 解密成功，建议更新密文至当前版本 CEK({})",
+                                v, currentVersion);
+                    }
+                    return plain;
+                } catch (AesSecureTool.AesException e) {
+                    log.debug("EagerValue CEK 版本 {} 解密失败，尝试下一版本", v);
+                } finally {
+                    // 不清零 cek：cekCache 持有同一引用，清零会破坏缓存
+                    // 缓存在 close() 时统一清零
+                }
+            }
+            throw new IllegalStateException(
+                    "所有版本 CEK（当前版本=" + currentVersion + "，最多回退 2 个版本）均无法解密该配置，" +
+                    "请检查密文是否损坏或 CEK 是否已轮换");
+        }
+
+        /**
+         * 获取指定版本 CEK（明文字节）。
+         * 优先从内存缓存取，缓存未命中时从 Redis 读取并解密。
+         */
+        private byte[] getCek(int version) throws Exception {
+            byte[] cached = cekCache.get(version);
+            if (cached != null) {
+                return cached;
+            }
+
+            String storeKey = namespace + ":" + CEK_KEY_PREFIX + version;
+            String cekCipherText = rawRedis.get(storeKey);
+            if (cekCipherText == null) {
+                log.warn("EagerValue：CEK 版本 {} 在 Redis 中不存在，Key={}", version, storeKey);
+                return null;
+            }
+
+            byte[] rootKey = null;
+            byte[] cekBytes = null;
+            try {
+                rootKey = study.niming.lite.config.center.security.RootKeyLoader.load();
+                String cekPlain = AesSecureTool.decrypt(cekCipherText, rootKey);
+                cekBytes = java.util.Base64.getDecoder().decode(cekPlain);
+                // 缓存副本，供同一次启动中多个加密 key 复用
+                byte[] toCache = java.util.Arrays.copyOf(cekBytes, cekBytes.length);
+                cekCache.put(version, toCache);
+                log.debug("EagerValue：CEK 版本 {} 加载成功", version);
+                return toCache;
+            } finally {
+                if (rootKey != null) java.util.Arrays.fill(rootKey, (byte) 0);
+                if (cekBytes != null) java.util.Arrays.fill(cekBytes, (byte) 0);
+            }
+        }
+
+        /**
+         * 清零所有缓存的 CEK 字节，在 {@code loadEagerProperties} 结束时调用。
+         */
+        void wipe() {
+            for (byte[] cek : cekCache.values()) {
+                if (cek != null) java.util.Arrays.fill(cek, (byte) 0);
+            }
+            cekCache.clear();
+        }
+    }
+
     private static class EagerKeyMeta {
         final String key;
         final String defaultValue;
@@ -363,7 +662,11 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
     private static class EagerLoadConfig {
         String redisHost;
         int    redisPort;
-        String redisPassword;
+        /**
+         * Redis 密码以 {@code char[]} 存储，避免 {@code String} 在 JVM 堆中长期驻留。
+         * 使用完毕后由 {@link #loadEagerProperties} 调用 {@link Arrays#fill} 主动清零。
+         */
+        char[] redisPassword;
         int    redisDb;
         boolean clusterMode;
         String env;
@@ -376,7 +679,10 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             EagerLoadConfig cfg = new EagerLoadConfig();
             cfg.redisHost     = env.getProperty("niming.lite.config.center.redis-host", "127.0.0.1");
             cfg.redisPort     = Integer.parseInt(env.getProperty("niming.lite.config.center.redis-port", "6379"));
-            cfg.redisPassword = env.getProperty("niming.lite.config.center.redis-password", "");
+            String rawPwd = env.getProperty("niming.lite.config.center.redis-password", "");
+            cfg.redisPassword = rawPwd.toCharArray();
+            // rawPwd 是 String，不可变，无法清零其底层 char[]，但不再持有引用，GC 后可回收。
+            // cfg.redisPassword（char[]）在 loadEagerProperties 结束时由调用方主动清零。
             cfg.clusterMode   = Boolean.parseBoolean(env.getProperty("niming.lite.config.center.cluster-mode", "false"));
             cfg.env           = env.getProperty("niming.lite.config.center.env",
                                     env.getProperty("spring.profiles.active", "prod"));

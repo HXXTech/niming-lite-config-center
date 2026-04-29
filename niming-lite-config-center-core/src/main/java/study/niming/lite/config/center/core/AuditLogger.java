@@ -10,7 +10,7 @@ import java.time.Instant;
  * <p>
  * 使用独立 Logger {@code config.center.audit}，业务方可通过日志框架配置输出到独立文件。
  * <p>
- * 安全规范：加密配置（{@code @EncryptedValue}）的变更日志只记录 Key 名称，
+ * 安全规范：加密配置（{@code @ConfigValue(encrypted = true)}）的变更日志只记录 Key 名称，
  * 不记录任何值（包括密文），防止审计日志成为新的泄露渠道。
  * <p>
  * 防膨胀：普通配置的 before/after 值超过 {@value #MAX_VALUE_LENGTH} 字符时自动截断，

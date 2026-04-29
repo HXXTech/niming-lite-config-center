@@ -43,7 +43,7 @@ public abstract class AbstractConfigDrivenHolder<T> implements ConfigDrivenHolde
      * 钩子方法：基于当前字段值构建持有对象。
      * <p>
      * 由配置中心在适当时机调用，业务方只需实现构建逻辑，无需关心调用时机。
-     * 此方法被调用时，所有 {@code @ConfigValue} / {@code @EncryptedValue} 字段均已是最新值。
+     * 此方法被调用时，所有 {@code @ConfigValue}（含 {@code encrypted = true}）字段均已是最新值。
      *
      * @return 新构建的持有对象，不应返回 null（返回 null 会导致 {@link #require()} 抛出异常）
      */

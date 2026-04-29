@@ -114,6 +114,14 @@ public class ConfigMeta {
         if (json == null) {
             return null;
         }
+        // 空字符串：Redis 中存储的是裸空值，视为 value="" 的明文配置
+        if (json.trim().isEmpty()) {
+            return new ConfigMeta("");
+        }
+        // 非 JSON 格式（旧版裸字符串兼容）：直接作为 value
+        if (!json.trim().startsWith("{")) {
+            return new ConfigMeta(json);
+        }
         try {
             return MAPPER.readValue(json, ConfigMeta.class);
         } catch (IOException e) {

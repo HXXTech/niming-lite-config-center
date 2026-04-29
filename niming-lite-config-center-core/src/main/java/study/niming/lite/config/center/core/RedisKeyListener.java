@@ -13,9 +13,19 @@ import java.nio.charset.StandardCharsets;
 /**
  * Redis Keyspace Notification 监听器。
  * <p>
- * 监听配置 Key 的变更事件（set/del/expire），触发对应配置的热更新。
+ * 仅监听 {@code set} 事件，触发 {@link ConfigRefresher#refreshByKey} 热更新。
+ * 业务字段的值只由管理端的写操作驱动：
+ * <ul>
+ *   <li>管理端执行 {@code set} → 字段刷新为 Redis 最新值</li>
+ *   <li>管理端执行 {@code del}，或 Key 因 TTL 到期自然过期 → 不触发刷新，字段保持最后一次 {@code set} 时的内存值</li>
+ * </ul>
+ * 这样设计的好处是语义清晰：配置的生命周期完全由写操作控制，
+ * TTL 过期或误删均不会对业务产生任何扰动。
+ * 若 {@code set} 事件触发刷新时 Redis 中 key 已不存在（极罕见的竞态），
+ * {@link ConfigRefresher#refreshByKey} 内部 {@code getFromRedisOnly} 返回 {@code null}，
+ * 字段同样保持当前内存值不变。
  * <p>
- * 前置条件：Redis 须开启 {@code notify-keyspace-events KEA}。
+ * 前置条件：Redis 须开启 {@code notify-keyspace-events KEx}（或 {@code KEA}）。
  * 若订阅失败，组件自动退化为纯定时轮询模式。
  */
 public class RedisKeyListener implements MessageListener {
@@ -38,20 +48,19 @@ public class RedisKeyListener implements MessageListener {
     }
 
     /**
-     * 启动监听，订阅当前 namespace 下所有 Key 的变更事件。
+     * 启动监听，仅订阅当前 namespace 下所有 Key 的 {@code set} 事件。
+     * <p>
+     * {@code del} 和 {@code expired} 事件不订阅：Key 被删除或过期后，
+     * 业务字段保持最后一次 {@code set} 时的内存值，不做任何变更。
      */
     public void start() {
         try {
-            // 订阅 keyevent 通知：监听指定 DB 下所有 key 的 set/del 事件
             int db = properties.resolveRedisDb();
-            String pattern = "__keyevent@" + db + "__:set";
-            String delPattern = "__keyevent@" + db + "__:del";
-
-            listenerContainer.addMessageListener(this, new PatternTopic(pattern));
-            listenerContainer.addMessageListener(this, new PatternTopic(delPattern));
+            listenerContainer.addMessageListener(this,
+                    new PatternTopic("__keyevent@" + db + "__:set"));
 
             keyspaceNotificationEnabled = true;
-            log.info("Redis Keyspace Notification 监听已启动，DB={}, namespace={}",
+            log.info("Redis Keyspace Notification 监听已启动（仅 set 事件），DB={}, namespace={}",
                     db, properties.getNamespace());
         } catch (Exception e) {
             keyspaceNotificationEnabled = false;
@@ -84,7 +93,7 @@ public class RedisKeyListener implements MessageListener {
                 return;
             }
 
-            log.debug("收到 Keyspace 变更通知，fullKey={}, configKey={}", fullKey, configKey);
+            log.debug("收到 Keyspace set 通知，fullKey={}, configKey={}", fullKey, configKey);
             configRefresher.refreshByKey(configKey);
         } catch (Exception e) {
             log.error("处理 Keyspace 变更通知异常", e);

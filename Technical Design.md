@@ -1,7 +1,7 @@
 # 轻量级配置中心 · 技术设计文档
 
 **项目名称**：niming-lite-config-center  
-**版本**：1.4.0  
+**版本**：1.0.2  
 **根包名**：`study.niming.lite.config.center`
 
 ---
@@ -12,12 +12,13 @@
 ┌─────────────────────────────────────────────────────────────────┐
 │                        宿主 Spring Boot 应用                      │
 │                                                                   │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────────────┐   │
-│  │ @ConfigValue │  │@EncryptedValue│  │    @EagerValue       │   │
-│  │ @OnConfigChg │  │               │  │ (EnvironmentPostProc)│   │
-│  └──────┬───────┘  └──────┬────────┘  └──────────┬───────────┘   │
-│         │                 │                       │               │
-│  ┌──────▼─────────────────▼───────────────────────▼───────────┐  │
+│  ┌──────────────────────────────┐  ┌──────────────────────┐   │
+│  │ @ConfigValue                 │  │    @EagerValue       │   │
+│  │ @OnConfigChanged             │  │ (EnvironmentPostProc)│   │
+│  │ (encrypted=false/true)       │  │                      │   │
+│  └──────────────┬───────────────┘  └──────────┬───────────┘   │
+│                 │                              │               │
+│  ┌──────────────▼──────────────────────────────▼───────────┐  │
 │  │                  ConfigCenterAutoConfiguration               │  │
 │  │  BeanConfigIndex → ConfigInjector → ConfigRefresher         │  │
 │  │  ConfigChecker   → ConfigContext  → SecureConfigLoader      │  │
@@ -72,7 +73,7 @@
 | 优先加载 | `ConfigCenterEnvironmentPostProcessor` | `@EagerValue` 在 Bean 初始化前注入 Environment |
 | 配置上下文 | `ConfigContextImpl` | 多源加载、内存缓存、Redis 熔断与探活，从 ConfigMeta 中提取 value 字段 |
 | Bean 索引 | `BeanConfigIndex` | 启动时预建 configKey→字段/回调 映射表 |
-| 配置注入 | `ConfigInjector` | 字段反射注入、类型转换 |
+| 配置注入 | `ConfigInjector` | 字段反射注入、类型转换，统一处理 `@ConfigValue`（含 `encrypted=true`） |
 | 配置刷新 | `ConfigRefresher` | 索引驱动热更新、异步重试 |
 | 启动校验 | `ConfigChecker` | 必填配置存在性与类型校验 |
 | 本地缓存 | `LocalYamlPersistent` | YAML 降级缓存，原子写文件 |
@@ -177,7 +178,7 @@ fieldIndex:   configKey → List<FieldBinding>   // 字段绑定
 callbackIndex: configKey → List<MethodBinding>  // 回调方法绑定
 ```
 
-`FieldBinding` 包含：Bean 实例、Field 对象（已预设 `setAccessible(true)`）、configKey、是否加密。
+`FieldBinding` 包含：Bean 实例、Field 对象（已预设 `setAccessible(true)`）、configKey、是否加密（取自 `@ConfigValue.encrypted()`）。
 
 `AbstractConfigDrivenHolder` 子类的 `rebuild` 方法会自动注册为其所有 configKey 的内置回调，无需手动添加 `@OnConfigChanged`。
 
@@ -256,11 +257,12 @@ CEK 在 Redis 中的存储格式：Key = `{namespace}:cek:{version}`，Value = R
 
 ### 5.4 密钥安全规范
 
-- Redis 密码以 `char[]` 存储，建立连接后调用 `wipePassword()` 清零
+- Redis 密码以 `char[]` 存储，建立连接后调用 `wipePassword()` 清零；`getRedisPasswordAsString()` 每次从 `char[]` 重新构造临时字符串，不缓存 `String` 对象
 - RootKey 以 `byte[]` 存储，使用后在 `finally` 块中调用 `Arrays.fill(key, (byte)0)` 清零
 - CEK 从缓存取出时返回副本，调用方清零不影响缓存
 - 审计日志中加密配置的值显示为 `[REDACTED]`，不记录密文或明文
 - `ConfigCenterProperties.toString()` 中密码显示为 `***`
+- 配置列表接口使用 `SCAN` 游标迭代（`count=100`）替代 `KEYS *`，分散扫描开销，不阻塞 Redis 主线程
 
 ### 5.5 CEK 轮换流程
 
@@ -359,12 +361,14 @@ loadFromRedis(key)
 
 `ConfigCenterEnvironmentPostProcessor` 实现 `EnvironmentPostProcessor`，在 `prepareEnvironment()` 阶段执行：
 
-1. 扫描应用主类所在包（含子包）的所有 `.class` 文件，收集 `@EagerValue` 字段的 key 元数据
+1. 扫描应用主类所在包（含子包）的所有 `.class` 文件，收集 `@EagerValue` 字段的 key 元数据。支持 `nested:` 协议前缀（如 `nested:com.example.Outer`），用于扫描内嵌类中的 `@EagerValue` 字段
 2. 支持通过 `niming.lite.config.center.eager-keys` 配置项补充额外的 key（格式：`key1,key2:encrypted`）
 3. 建立临时 Redis 连接（超时 `eagerTimeoutMs`，默认 5s），拉取配置值
 4. Redis 不可用时降级到本地 YAML 缓存
 5. 加密配置自动解密（需要 Redis 可用以获取 CEK）
 6. 将所有配置值注册为名为 `configCenterEagerProperties` 的 `MapPropertySource`，优先级高于 `application.yml`，低于系统环境变量
+
+**复合对象支持**：`@EagerValue` 字段类型为非 `String` 时（如 POJO、`List<T>`、`Map<K,V>`），`EagerValueBeanPostProcessor` 在 Bean 初始化后通过 Jackson `ObjectMapper.convertValue()` 将 Environment 中的字符串值反序列化为目标类型并直接写入字段，无需业务代码手动转换。
 
 ### 7.3 失败策略
 
@@ -416,8 +420,11 @@ ManagerApplication（端口 8081）
     │
     ├─ ConfigController（REST API）
     │       ├─ 上下文管理：GET/POST /api/context
-    │       ├─ 配置 CRUD：GET /api/configs, POST /api/configs/{key}/save|delete|encrypt|decrypt
-    │       ├─ 加密工具：POST /api/configs/{key}/ciphertext, POST /api/encrypt
+    │       ├─ 配置列表：GET /api/configs（SCAN 游标迭代）
+    │       ├─ 配置 CRUD：GET /api/configs/{key:.+}, POST /api/configs/save|/api/configs/encrypt
+    │       ├─ 删除/解密：POST /api/configs/{key:.+}/delete|decrypt
+    │       ├─ 密文查看：GET /api/configs/{key:.+}/ciphertext
+    │       ├─ 加密工具：POST /api/encrypt
     │       ├─ CEK 管理：GET /api/cek/version, POST /api/cek/init
     │       └─ 健康检查：GET /api/health
     │
@@ -446,10 +453,12 @@ public String buildRedisKey(String key) {
 
 ### 9.3 配置写入流程（save 接口）
 
-`POST /api/configs/{key}/save` 接口流程：
+`POST /api/configs/save` 接口流程（key 通过请求体传递，避免含点号的 key 被 Spring MVC 路由截断）：
 
 ```
-接收 {value, type, desc, encrypted}
+接收 {key, value, type, desc, encrypted}
+    │
+    ├─ 校验 key 不为空
     │
     ├─ 若 encrypted=true：AesSecureTool.encrypt(value, cek) → cipherText
     │   否则：直接使用 value
@@ -471,7 +480,7 @@ public String buildRedisKey(String key) {
 
 ### 9.4 密文查看明文
 
-`POST /api/configs/{key}/decrypt` 接口流程：
+`POST /api/configs/{key:.+}/decrypt` 接口流程：
 
 ```
 接收 key
@@ -486,22 +495,24 @@ public String buildRedisKey(String key) {
 
 明文仅在响应中返回，不写入 Redis，不记录到日志。
 
-### 9.5 仅加密接口（ciphertext）
+### 9.5 密文原文查看（ciphertext）
 
-`POST /api/configs/{key}/ciphertext` 接口：接收 `{plainText}`，加密后返回 `{cipherText}`，不写入 Redis，供前端「加密工具」卡片使用。
+`GET /api/configs/{key:.+}/ciphertext` 接口：返回 Redis 中存储的密文原文（不解密），供前端展示密文使用。
 
 ### 9.6 HTTP 方法约束
 
-管理后台所有接口仅使用 GET 和 POST，不使用 PUT、DELETE、PATCH 等方法，以兼容更多网络代理和防火墙策略：
+管理后台所有接口仅使用 GET 和 POST，不使用 PUT、DELETE、PATCH 等方法，以兼容更多网络代理和防火墙策略。save/encrypt 接口的 key 通过请求体传递，避免含点号的 key（如 `alipay.mp.secret`）被 Spring MVC 识别为文件扩展名而截断。
 
 | 语义 | 接口路径 | 方法 |
 |------|---------|------|
-| 查询 | `/api/configs`, `/api/configs/{key}`, `/api/context`, `/api/health` 等 | GET |
-| 新增/更新 | `/api/configs/{key}/save` | POST |
-| 删除 | `/api/configs/{key}/delete` | POST |
-| 加密保存 | `/api/configs/{key}/encrypt` | POST |
-| 解密查看 | `/api/configs/{key}/decrypt` | POST |
-| 仅加密 | `/api/configs/{key}/ciphertext` | POST |
+| 查询列表 | `/api/configs` | GET |
+| 查询单个 | `/api/configs/{key:.+}` | GET |
+| 查询上下文 | `/api/context`, `/api/health` 等 | GET |
+| 新增/更新 | `/api/configs/save`（key 在请求体） | POST |
+| 删除 | `/api/configs/{key:.+}/delete` | POST |
+| 加密保存 | `/api/configs/encrypt`（key 在请求体） | POST |
+| 解密查看 | `/api/configs/{key:.+}/decrypt` | POST |
+| 密文原文 | `/api/configs/{key:.+}/ciphertext` | GET |
 
 ### 9.7 管理后台启动脚本（start.sh）
 
@@ -548,6 +559,7 @@ java \
 | `Boolean` / `boolean` | `Boolean.parseBoolean()` |
 | `Double` / `double` | `Double.parseDouble()` |
 | `Float` / `float` | `Float.parseFloat()` |
+| POJO / `List<T>` / `Map<K,V>` 等复合类型 | Jackson `objectMapper.readValue(value, fieldType)` |
 
 类型转换失败时：有默认值则使用默认值并打印 WARN；无默认值则在启动校验阶段抛出异常。
 
@@ -617,6 +629,8 @@ Redis 不可用时 `status` 为 `DEGRADED`，并附加 `degradeReason` 字段。
 
 变更来源（`source`）枚举：`KEYSPACE_NOTIFY`（Keyspace 通知）、`SCHEDULED_SYNC`（定时同步）、`STARTUP`（启动加载）。
 
+**变化检测与语义比较**：`ConfigInjector` 在字段刷新前先读取旧值并调用 `semanticEquals()` 判断是否真正变化。对于加密配置，旧值取密文字符串直接比较；对于复合对象字段，旧值先用 Jackson 序列化为 JSON 字符串，再通过 `JsonNode.equals` 与新值做语义比较，消除字段顺序差异导致的误判。值未变化时跳过字段写入和审计日志记录。
+
 配置值超过 200 字符时自动截断，防止大型 JSON 配置撑爆日志文件。
 
 ---
@@ -648,7 +662,7 @@ public class AlipayClientHolder extends AbstractConfigDrivenHolder<AlipayClient>
     @ConfigValue("alipay.app-id")
     private volatile String appId;
 
-    @EncryptedValue("alipay.private-key")
+    @ConfigValue(value = "alipay.private-key", encrypted = true)
     private volatile String privateKey;
 
     @Override

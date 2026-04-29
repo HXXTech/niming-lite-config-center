@@ -1,7 +1,7 @@
 # 轻量级配置中心 · 需求文档
 
 **项目名称**：niming-lite-config-center  
-**版本**：1.4.0  
+**版本**：1.0.2  
 **Maven 坐标**（多模块）：
 
 | 模块 | artifactId | 说明 |
@@ -11,6 +11,13 @@
 | 安全模块 | `niming-lite-config-center-security` | AES-256 加解密、CEK 管理 |
 | 核心模块 | `niming-lite-config-center-core` | Spring Boot Starter，配置注入与动态刷新 |
 | 管理后台 | `niming-lite-config-center-manager` | 独立 Web 服务，提供配置管理 UI 与 REST API |
+
+**版本变更记录**：
+
+| 版本 | 变更说明 |
+|------|----------|
+| 1.0.2 | 安全加固：Redis 密码改用 `char[]` 存储并在连接后清零；管理后台 `KEYS *` 改为 `SCAN` 游标迭代；save/encrypt 接口 key 移入请求体，彻底规避含点号 key 的路由截断问题 |
+| 1.0.1 | 初始版本 |
 
 ---
 
@@ -34,13 +41,11 @@
 
 ### 2.1 配置注入
 
-**FR-01 普通配置注入**：支持通过 `@ConfigValue` 注解将 Redis 中的明文配置值注入到 Spring Bean 的字段中，字段类型支持 `String`、`Integer`、`Long`、`Boolean`、`Double` 等常用类型。
+**FR-01 配置注入**：支持通过 `@ConfigValue` 注解将 Redis 中的配置值注入到 Spring Bean 的字段中，字段类型支持 `String`、`Integer`、`Long`、`Boolean`、`Double` 等常用类型。`@ConfigValue` 提供 `encrypted` 属性（默认 `false`），设为 `true` 时组件自动完成"读取密文 → AES-256 解密 → 注入明文"全流程，业务代码直接使用明文值，无需区分两种注解。
 
-**FR-02 加密配置注入**：支持通过 `@EncryptedValue` 注解注入加密配置，组件自动完成"读取密文 → AES-256 解密 → 注入明文"全流程，业务代码直接使用明文值。
+**FR-03 优先加载配置**：支持通过 `@EagerValue` 注解标注需要在 Spring Bean 初始化之前就绪的配置字段（如数据库连接参数、Redis 连接参数等），在 `EnvironmentPostProcessor` 阶段同步从 Redis 拉取并注册到 Spring `Environment`，确保连接类 Bean 初始化时能拿到正确的值。`@EagerValue` 支持 `String` 及复合对象（POJO、`List`、`Map` 等）类型字段，复合对象通过 Jackson 反序列化自动完成类型转换。
 
-**FR-03 优先加载配置**：支持通过 `@EagerValue` 注解标注需要在 Spring Bean 初始化之前就绪的配置字段（如数据库连接参数、Redis 连接参数等），在 `EnvironmentPostProcessor` 阶段同步从 Redis 拉取并注册到 Spring `Environment`，确保连接类 Bean 初始化时能拿到正确的值。
-
-**FR-04 默认值支持**：所有注入注解均支持 `defaultValue` 属性，配置不存在或类型转换失败时使用默认值，空字符串表示无默认值。
+**FR-04 默认值支持**：`@ConfigValue` 和 `@EagerValue` 均支持 `defaultValue` 属性，配置不存在或类型转换失败时使用默认值，空字符串表示无默认值。
 
 **FR-05 编程式查询**：提供 `ConfigContext` 接口，支持通过代码主动查询配置值，适用于无法使用字段注入的场景（如 `@Prototype` Bean、动态 Key 查询）。
 
@@ -88,7 +93,7 @@
 
 **FR-22 健康检查端点**：集成 Spring Boot Actuator，提供 `/actuator/health` 健康检查，暴露 Redis 连接状态、是否降级、上次同步时间、CEK 版本等信息。
 
-**FR-23 审计日志**：配置变更时记录审计日志（变更来源、Key、变更前后值），使用独立 Logger `niming.lite.config.center.audit`，可通过日志框架配置输出到独立文件。加密配置只记录 Key，不记录任何值，防止审计日志成为泄露渠道。
+**FR-23 审计日志**：配置变更时记录审计日志（变更来源、Key、变更前后值），使用独立 Logger `niming.lite.config.center.audit`，可通过日志框架配置输出到独立文件。`@ConfigValue(encrypted = true)` 的加密配置只记录 Key，不记录任何值，防止审计日志成为泄露渠道。**只有配置值真正发生变化时才写入审计日志**：普通字符串值直接比较，JSON 类型配置通过 `JsonNode.equals` 进行语义比较（消除字段顺序差异导致的误判），复合对象先序列化为 JSON 再做语义比较；值未变化时跳过字段刷新与审计日志记录。
 
 ### 2.7 多环境隔离
 
@@ -134,13 +139,13 @@
 | `/api/context` | GET | 获取当前 namespace / env / clusterMode |
 | `/api/context` | POST | 动态切换 namespace 和/或 env |
 | `/api/configs` | GET | 获取当前 namespace 下所有配置（返回完整 ConfigMeta） |
-| `/api/configs/{key}` | GET | 获取单个配置（返回完整 ConfigMeta） |
-| `/api/configs/{key}/save` | POST | 新增或更新配置，请求体含 value/type/desc/encrypted 字段 |
-| `/api/configs/{key}/delete` | POST | 删除配置 |
-| `/api/configs/{key}/encrypt` | POST | 加密明文并写入 Redis（以 ConfigMeta 格式存储） |
-| `/api/configs/{key}/decrypt` | POST | 解密指定 key 的密文，返回明文（不修改 Redis） |
-| `/api/configs/{key}/ciphertext` | POST | 仅加密明文并返回密文，不写入 Redis |
-| `/api/encrypt` | POST | 加密明文，返回密文（不写入 Redis，兼容旧接口） |
+| `/api/configs/{key:.+}` | GET | 获取单个配置（返回完整 ConfigMeta） |
+| `/api/configs/save` | POST | 新增或更新配置，请求体含 key/value/type/desc/encrypted 字段 |
+| `/api/configs/{key:.+}/delete` | POST | 删除配置 |
+| `/api/configs/encrypt` | POST | 加密明文并写入 Redis，请求体含 key/plainText/type/desc 字段 |
+| `/api/configs/{key:.+}/decrypt` | POST | 解密指定 key 的密文，返回明文（不修改 Redis） |
+| `/api/configs/{key:.+}/ciphertext` | GET | 获取密文原文（不解密） |
+| `/api/encrypt` | POST | 加密明文，返回密文（不写入 Redis） |
 | `/api/cek/version` | GET | 查询当前 CEK 版本 |
 | `/api/cek/init` | POST | 初始化 CEK（若不存在则生成） |
 
@@ -154,7 +159,7 @@
 
 **NFR-03 独立 Redis 连接**：配置中心使用独立的 Redis 连接工厂（`configCenterRedisConnectionFactory`），与宿主工程的 Redis 连接完全隔离，互不干扰。
 
-**NFR-04 密码安全**：Redis 密码通过 `char[]` 存储，建立连接后立即清零；根密钥使用后立即清零，不以 `String` 形式存储，防止 JVM 字符串常量池泄露。
+**NFR-04 密码安全**：Redis 密码通过 `char[]` 存储，建立连接后立即调用 `wipePassword()` 清零，`getRedisPasswordAsString()` 每次从 `char[]` 重新构造临时字符串，不缓存 `String` 对象；根密钥使用后在 `finally` 块中调用 `Arrays.fill(key, (byte)0)` 清零，不以 `String` 形式存储，防止 JVM 字符串常量池泄露。
 
 **NFR-05 刷新失败重试**：配置刷新失败时最多重试 3 次，采用指数退避（1s/2s/4s），重试在独立后台线程池中异步执行，不阻塞 Keyspace 监听线程。
 
@@ -169,8 +174,10 @@
 - 配置存储后端固定为 Redis，不支持其他存储（可通过 `ConfigPersistent` 扩展）
 - 加密算法固定为 AES-256-CBC，密文格式为 `v1:{Base64(IV)}:{Base64(CipherText)}`
 - 根密钥文件必须为 32 字节，建议权限设置为 400；路径通过 JVM 参数 `-Dconfig.root.key.path` 指定
-- `@EagerValue` 仅支持 `String` 类型字段（注册到 Environment 后由 Spring 完成类型转换）
+- `@EagerValue` 支持 `String` 及复合对象（POJO、`List`、`Map` 等）类型字段；`String` 类型注册到 Environment 后由 Spring 完成类型转换，复合对象通过 Jackson 反序列化直接注入字段
 - 定时同步和 Keyspace 监听为互补机制，建议同时启用
 - CEK 轮换期间最多兼容回退 2 个旧版本
 - 管理后台 REST API 仅使用 GET 和 POST 两种 HTTP 方法
+- save/encrypt 接口的 key 通过请求体传递，不放在 URL 路径中，避免含点号的 key 被 Spring MVC 截断
 - Redis Value 统一存储为 `ConfigMeta` JSON 格式
+- 管理后台配置列表使用 `SCAN` 游标迭代替代 `KEYS *`，避免阻塞 Redis 主线程

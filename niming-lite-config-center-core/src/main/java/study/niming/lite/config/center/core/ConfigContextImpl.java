@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@link ConfigContext} 默认实现。
  * <p>
  * 按 loadOrder 顺序从各配置源加载，取到有效值即停止。
- * 从 Redis 成功读取后自动同步到本地缓存。
+ * 从 Redis 成功读取后同时写入内存缓存和本地 YAML 持久化缓存。
  * <p>
  * <b>Value 格式</b>：Redis 中存储的 Value 为 {@link ConfigMeta} 序列化后的 JSON 字符串。
  * 读取时通过 {@link ConfigMeta#parse(String)} 反序列化，对上层调用方透明地返回 {@code ConfigMeta.value} 字段。
@@ -28,8 +28,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * Redis 熔断策略：单次异常后标记不可用，后台探活线程每 {@value #PROBE_INTERVAL_SECONDS} 秒
  * 发起一次 PING 探测，成功后自动恢复，避免瞬时抖动导致永久降级。
  * <p>
- * 读缓存策略：Redis 成功读取后写入内存缓存，后续读取优先命中缓存，
- * 仅在 Keyspace 通知或定时同步触发时才主动刷新缓存，降低 Redis 读压力。
+ * 读缓存策略：Redis 成功读取后写入内存缓存，后续读取优先命中缓存，降低 Redis 读压力。
+ * Redis 不可用时降级读本地 YAML，为业务系统重新部署场景提供配置兜底。
+ * <p>
+ * 配置刷新策略：Keyspace {@code set} 通知和定时同步均直接读 Redis（{@code getFromRedisOnly}），
+ * 不走内存缓存和本地 YAML 降级链；Redis 不可用时跳过刷新，字段保持当前内存值不变。
  */
 public class ConfigContextImpl implements ConfigContext {
 
@@ -44,10 +47,24 @@ public class ConfigContextImpl implements ConfigContext {
     private final ConfigCenterProperties properties;
 
     /**
+     * 预解析的配置源加载顺序数组，在构造函数中一次性解析 {@code loadOrder} 字符串，
+     * 避免高频调用路径 {@link #loadRaw} 每次都执行 {@code split(",")} 产生短命对象。
+     */
+    private final String[] loadOrderSources;
+
+    /**
      * 内存读缓存：存储解析后的配置值（明文或密文字符串），作为一级缓存减少 Redis 请求。
-     * 断网时同时作为兜底缓存保证可用性。
+     * 仅服务于 {@link #loadRaw} 的正常读取路径（{@code configContext.get()} 等），
+     * 配置刷新路径（{@code getFromRedisOnly}）直接读 Redis，不经过此缓存。
+     * <p>
+     * 风险警示：若业务方将动态拼接的 key 传入 {@code configContext.get()}，
+     * 缓存条目数会持续增长。当条目数超过 {@value #MEMORY_CACHE_WARN_THRESHOLD} 时
+     * 会打印 WARN 日志提醒排查。
      */
     private final ConcurrentHashMap<String, String> memoryCache = new ConcurrentHashMap<>();
+
+    /** memoryCache 条目数超过此阈值时打印 WARN 日志 */
+    private static final int MEMORY_CACHE_WARN_THRESHOLD = 1000;
 
     /** Redis 是否可用 */
     private volatile boolean redisAvailable = true;
@@ -69,6 +86,8 @@ public class ConfigContextImpl implements ConfigContext {
         this.persistentChain = persistentChain;
         this.secureConfigLoader = secureConfigLoader;
         this.properties = properties;
+        // 预解析 loadOrder，避免高频路径重复 split
+        this.loadOrderSources = properties.getLoadOrder().split(",");
 
         // 启动后台探活线程
         this.probeScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -112,6 +131,11 @@ public class ConfigContextImpl implements ConfigContext {
         return loadRaw(key) != null;
     }
 
+    @Override
+    public String getFromRedisOnly(String key) {
+        return loadFromRedis(key);
+    }
+
     /**
      * 按 loadOrder 顺序加载原始配置值（明文或密文）。
      * <p>
@@ -126,12 +150,11 @@ public class ConfigContextImpl implements ConfigContext {
         }
 
         // 缓存未命中，按 loadOrder 穿透到配置源
-        String[] sources = properties.getLoadOrder().split(",");
-        for (String source : sources) {
+        for (String source : loadOrderSources) {
             String value = loadFromSource(source.trim(), key);
             if (value != null) {
-                // 回填内存缓存
-                memoryCache.put(key, value);
+                // 回填内存缓存，回填前检查容量，防止动态 key 导致无界增长
+                putToCache(key, value);
                 return value;
             }
         }
@@ -140,40 +163,19 @@ public class ConfigContextImpl implements ConfigContext {
     }
 
     /**
-     * 主动刷新指定 key 的缓存（由 ConfigRefresher 在配置变更时调用）。
-     * 直接穿透到配置源，忽略内存缓存，并将新值回填。
-     *
-     * @param key 配置 Key
-     * @return 最新值，不存在时返回 null
+     * 向内存缓存写入一条记录，写入前检查容量上限。
+     * <p>
+     * 若当前条目数已达 {@value #MEMORY_CACHE_WARN_THRESHOLD}，打印 WARN 日志提醒排查，
+     * 但仍正常写入（不丢弃数据），保证功能正确性。
      */
-    public String refreshCache(String key) {
-        String[] sources = properties.getLoadOrder().split(",");
-        for (String source : sources) {
-            String value = loadFromSource(source.trim(), key);
-            if (value != null) {
-                memoryCache.put(key, value);
-                return value;
-            }
+    private void putToCache(String key, String value) {
+        int size = memoryCache.size();
+        if (size >= MEMORY_CACHE_WARN_THRESHOLD && !memoryCache.containsKey(key)) {
+            log.warn("memoryCache 条目数已达 {} 个，可能存在动态 key 导致缓存无界增长的风险。"
+                    + "新增 key: {}，建议检查是否有动态拼接的配置 key 被传入 configContext.get()",
+                    size + 1, key);
         }
-        // 配置已被删除，移除缓存
-        memoryCache.remove(key);
-        return null;
-    }
-
-    /**
-     * 使内存缓存中指定 key 失效，下次读取时重新从配置源加载。
-     *
-     * @param key 配置 Key
-     */
-    public void invalidateCache(String key) {
-        memoryCache.remove(key);
-    }
-
-    /**
-     * 清空全部内存缓存（全量同步前调用）。
-     */
-    public void invalidateAllCache() {
-        memoryCache.clear();
+        memoryCache.put(key, value);
     }
 
     private String loadFromSource(String source, String key) {
@@ -207,8 +209,11 @@ public class ConfigContextImpl implements ConfigContext {
             ConfigMeta meta = ConfigMeta.parse(rawJson);
             String value = (meta != null) ? meta.getValue() : null;
             if (value != null) {
-                // 同步到本地持久化缓存（存储解析后的 value 字符串）
-                syncToLocal(key, value);
+                // 同步到本地持久化缓存（存储解析后的 value 字符串）。
+                // 注意：此处调用 syncToLocalOnRefresh（只触发 saveOnRefresh），
+                // 而非 syncToLocal（触发 save），避免自定义 ConfigPersistent 实现
+                // 的重量级写操作被刷新路径意外触发。
+                syncToLocalOnRefresh(key, value);
             }
             return value;
         } catch (Exception e) {
@@ -256,12 +261,35 @@ public class ConfigContextImpl implements ConfigContext {
         return null;
     }
 
+    /**
+     * 正常读取路径回填：将 Redis 读取到的值同步到所有持久化实现（调用 {@link ConfigPersistent#save}）。
+     * 用于维护本地降级缓存，保证 Redis 不可用时业务系统仍可读到最近一次的有效值。
+     */
     private void syncToLocal(String key, String value) {
         for (ConfigPersistent persistent : persistentChain) {
             try {
                 persistent.save(properties.getNamespace(), key, value);
             } catch (Exception e) {
                 log.warn("同步配置到本地缓存失败，key={}, 原因: {}", key, e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * 刷新路径回填：将 Redis 读取到的最新值同步到持久化实现（调用 {@link ConfigPersistent#saveOnRefresh}）。
+     * <p>
+     * 与 {@link #syncToLocal} 的区别：只触发 {@code saveOnRefresh}，
+     * 自定义 {@link ConfigPersistent} 实现默认不覆写该方法（空实现），
+     * 因此不会被刷新路径意外调用，彻底解耦刷新路径与自定义持久化逻辑。
+     * 内置的 {@code LocalYamlPersistent} 覆写了 {@code saveOnRefresh}，
+     * 保证刷新时本地 YAML 同步更新。
+     */
+    private void syncToLocalOnRefresh(String key, String value) {
+        for (ConfigPersistent persistent : persistentChain) {
+            try {
+                persistent.saveOnRefresh(properties.getNamespace(), key, value);
+            } catch (Exception e) {
+                log.warn("刷新路径同步本地缓存失败，key={}, 原因: {}", key, e.getMessage());
             }
         }
     }

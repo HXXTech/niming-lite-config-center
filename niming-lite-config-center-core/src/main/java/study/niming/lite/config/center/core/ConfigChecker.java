@@ -4,7 +4,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
 import study.niming.lite.config.center.annotation.ConfigValue;
-import study.niming.lite.config.center.annotation.EncryptedValue;
 import study.niming.lite.config.center.api.ConfigContext;
 
 import java.lang.reflect.Field;
@@ -15,7 +14,7 @@ import java.util.Map;
 /**
  * 启动校验器。
  * <p>
- * 应用启动时全量扫描所有 Bean 字段，对 {@link ConfigValue} 和 {@link EncryptedValue}
+ * 应用启动时全量扫描所有 Bean 字段，对 {@link ConfigValue}（含 {@code encrypted = true} 的加密配置）
  * 标注的字段执行统一校验：
  * <ul>
  *   <li>配置不存在 且 无默认值 → 抛出异常，启动失败</li>
@@ -76,13 +75,8 @@ public class ConfigChecker {
         }
         for (Field field : getAllFields(clazz)) {
             ConfigValue cv = field.getAnnotation(ConfigValue.class);
-            EncryptedValue ev = field.getAnnotation(EncryptedValue.class);
-
             if (cv != null) {
-                checkField(bean, field, cv.value(), cv.defaultValue(), false,
-                        missingKeys, convertFailKeys);
-            } else if (ev != null) {
-                checkField(bean, field, ev.value(), ev.defaultValue(), true,
+                checkField(bean, field, cv.value(), cv.defaultValue(), cv.encrypted(),
                         missingKeys, convertFailKeys);
             }
         }
@@ -95,9 +89,9 @@ public class ConfigChecker {
         String fieldName = field.getName();
 
         // 1. 检查配置是否存在
-        String rawValue = isSecure
-                ? configContext.getSecure(key)
-                : configContext.get(key);
+        //    加密配置：调 configContext.get(key) 取密文，仅做存在性判断，不触发解密。
+        //    解密操作由运行时注入（ConfigInjector）负责，校验阶段不应持有明文。
+        String rawValue = configContext.get(key);
 
         boolean hasDefault = defaultValue != null && !defaultValue.isEmpty();
 
@@ -112,38 +106,35 @@ public class ConfigChecker {
         }
 
         // 2. 检查类型转换是否成功
+        //    加密配置的 rawValue 是密文，无法做类型转换，跳过此步骤。
+        //    类型兼容性由运行时注入时验证。
+        if (isSecure) {
+            return;
+        }
+
         try {
             configInjector.convertType(rawValue, field.getType(), key);
         } catch (ConfigInjector.TypeConvertException e) {
             if (hasDefault) {
-                // 加密配置不打印实际值，防止明文泄露
-                if (isSecure) {
-                    log.warn("配置 [{}] 类型转换失败，将使用默认值。bean={}, field={}, 期望类型={}, 实际值=[REDACTED]",
-                            key, beanClass, fieldName, field.getType().getSimpleName());
-                } else {
-                    log.warn("配置 [{}] 类型转换失败，将使用默认值 [{}]。bean={}, field={}, 期望类型={}, 实际值={}",
-                            key, defaultValue, beanClass, fieldName,
-                            field.getType().getSimpleName(), rawValue);
-                }
+                log.warn("配置 [{}] 类型转换失败，将使用默认值 [{}]。bean={}, field={}, 期望类型={}, 实际值={}",
+                        key, defaultValue, beanClass, fieldName,
+                        field.getType().getSimpleName(), rawValue);
                 convertFailKeys.add(key);
             } else {
-                // 加密配置不展示实际值
-                String actualValueDesc = isSecure ? "[REDACTED]" : rawValue;
                 missingKeys.add(key + " (类型转换失败: 期望=" + field.getType().getSimpleName()
-                        + ", 实际=" + actualValueDesc + ", bean=" + beanClass + ", field=" + fieldName + ")");
+                        + ", 实际=" + rawValue + ", bean=" + beanClass + ", field=" + fieldName + ")");
             }
         }
     }
 
     /**
-     * 快速判断指定类（含父类）是否存在 {@link ConfigValue} 或 {@link EncryptedValue} 注解的字段。
+     * 快速判断指定类（含父类）是否存在 {@link ConfigValue} 注解的字段。
      */
     private boolean hasConfigAnnotation(Class<?> clazz) {
         Class<?> current = clazz;
         while (current != null && current != Object.class) {
             for (Field field : current.getDeclaredFields()) {
-                if (field.isAnnotationPresent(ConfigValue.class)
-                        || field.isAnnotationPresent(EncryptedValue.class)) {
+                if (field.isAnnotationPresent(ConfigValue.class)) {
                     return true;
                 }
             }

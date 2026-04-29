@@ -1,7 +1,7 @@
 # 轻量级配置中心 · 用户使用指南
 
 **项目名称**：niming-lite-config-center  
-**版本**：1.4.0  
+**版本**：1.0.2  
 **Maven 坐标**：
 
 ```xml
@@ -9,14 +9,14 @@
 <dependency>
     <groupId>study.niming</groupId>
     <artifactId>niming-lite-config-center-core</artifactId>
-    <version>1.4.0</version>
+    <version>1.0.2</version>
 </dependency>
 
 <!-- 安全模块（core 已自动依赖，无需单独引入） -->
 <dependency>
     <groupId>study.niming</groupId>
     <artifactId>niming-lite-config-center-security</artifactId>
-    <version>1.4.0</version>
+    <version>1.0.2</version>
 </dependency>
 ```
 
@@ -32,7 +32,7 @@
 <dependency>
     <groupId>study.niming</groupId>
     <artifactId>niming-lite-config-center-core</artifactId>
-    <version>1.4.0</version>
+    <version>1.0.2</version>
 </dependency>
 ```
 
@@ -91,9 +91,11 @@ public class PayService {
 
 ## 二、注解详解
 
-### 2.1 @ConfigValue — 普通配置
+### 2.1 @ConfigValue — 配置注入
 
-用于注入 Redis 中明文存储的配置值。
+用于注入 Redis 中的配置值，通过 `encrypted` 属性统一支持明文与加密两种模式。
+
+**普通配置（默认）：**
 
 ```java
 @ConfigValue(value = "app.order.timeout", defaultValue = "5000")
@@ -106,26 +108,15 @@ private volatile Boolean newUiEnabled;
 private volatile Long rateLimit;
 ```
 
-**属性说明：**
+**加密配置（`encrypted = true`）：**
 
-| 属性 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `value` | String | 是 | 配置 Key，不含 namespace 前缀 |
-| `defaultValue` | String | 否 | 默认值，空字符串表示无默认值 |
-
-**支持的字段类型**：`String`、`Integer`/`int`、`Long`/`long`、`Boolean`/`boolean`、`Double`/`double`、`Float`/`float`
-
-> **重要**：字段必须声明为 `volatile`，保证动态刷新时的内存可见性。
-
-### 2.2 @EncryptedValue — 加密配置
-
-用于注入 Redis 中密文存储的敏感配置值，组件自动完成解密，业务代码直接使用明文。
+组件自动完成"读取密文 → AES-256 解密 → 注入明文"全流程，业务代码直接使用明文值。
 
 ```java
-@EncryptedValue("pay.alipay.secret.key")
+@ConfigValue(value = "pay.alipay.secret.key", encrypted = true)
 private volatile String alipaySecretKey;
 
-@EncryptedValue(value = "db.primary.password", defaultValue = "")
+@ConfigValue(value = "db.primary.password", encrypted = true, defaultValue = "")
 private volatile String dbPassword;
 ```
 
@@ -134,13 +125,20 @@ private volatile String dbPassword;
 | 属性 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `value` | String | 是 | 配置 Key，不含 namespace 前缀 |
-| `defaultValue` | String | 否 | 默认值（明文），空字符串表示无默认值 |
+| `defaultValue` | String | 否 | 默认值，空字符串表示无默认值；`encrypted=true` 时填写明文默认值 |
+| `encrypted` | boolean | 否 | 是否为加密配置，默认 `false`；设为 `true` 时自动解密后注入，审计日志中不记录任何值 |
 
-> **注意**：使用 `@EncryptedValue` 前，需先完成根密钥生成和 CEK 初始化（见第五章）。
+**支持的字段类型**：`String`、`Integer`/`int`、`Long`/`long`、`Boolean`/`boolean`、`Double`/`double`、`Float`/`float`
 
-### 2.3 @EagerValue — 优先加载配置
+> **重要**：字段必须声明为 `volatile`，保证动态刷新时的内存可见性。
 
-用于标注需要在 Spring Bean 初始化之前就绪的配置字段，适合数据库连接参数、Redis 连接参数等网络中间件配置。
+> **注意**：使用 `encrypted = true` 前，需先完成根密钥生成和 CEK 初始化（见第五章）。
+
+### 2.2 @EagerValue — 优先加载配置
+
+用于标注需要在 Spring Bean 初始化之前就绪的配置字段，适合数据库连接参数、Redis 连接参数等网络中间件配置。支持 `String` 及复合对象（POJO、`List`、`Map` 等）类型字段。
+
+**String 类型（注入到 Environment）：**
 
 ```java
 @Configuration
@@ -180,6 +178,24 @@ spring:
     password: ${db.primary.password}
 ```
 
+**复合对象类型（直接注入字段）：**
+
+当 `@EagerValue` 字段类型为 POJO、`List<T>`、`Map<K,V>` 等复合类型时，配置中心会在 Bean 初始化完成后自动通过 Jackson 将 JSON 字符串反序列化为目标类型并直接写入字段，无需手动转换。
+
+```java
+@Component
+public class RateLimitConfig {
+
+    // Redis 中存储 JSON 数组，如 ["serviceA","serviceB"]
+    @EagerValue("rate.limit.whitelist")
+    private List<String> whitelist;
+
+    // Redis 中存储 JSON 对象，如 {"qps":100,"burst":200}
+    @EagerValue("rate.limit.policy")
+    private RateLimitPolicy policy;
+}
+```
+
 **属性说明：**
 
 | 属性 | 类型 | 必填 | 说明 |
@@ -188,9 +204,9 @@ spring:
 | `defaultValue` | String | 否 | 默认值，空字符串表示无默认值，缺失时启动失败 |
 | `encrypted` | boolean | 否 | 是否为加密配置，true 时自动解密后注册 |
 
-> **注意**：`@EagerValue` 字段本身不会被注入值，实际值通过 `@Value("${key}")` 从 Environment 读取。
+> **注意**：`String` 类型的 `@EagerValue` 字段本身不会被注入值，实际值通过 `@Value("${key}")` 从 Environment 读取。复合对象类型的字段会被直接注入。
 
-### 2.4 @OnConfigChanged — 变更回调
+### 2.3 @OnConfigChanged — 变更回调
 
 标注在无参方法上，当指定配置 Key 发生变更时，在字段刷新完成后自动调用。
 
@@ -201,7 +217,7 @@ public class AlipayService {
     @ConfigValue(value = "alipay.app-id", defaultValue = "")
     private volatile String appId;
 
-    @EncryptedValue(value = "alipay.private-key", defaultValue = "")
+    @ConfigValue(value = "alipay.private-key", encrypted = true, defaultValue = "")
     private volatile String privateKey;
 
     private volatile AlipayClient alipayClient;
@@ -273,7 +289,7 @@ public class AlipayClientHolder extends AbstractConfigDrivenHolder<AlipayClient>
     @ConfigValue("alipay.app-id")
     private volatile String appId;
 
-    @EncryptedValue("alipay.private-key")
+    @ConfigValue(value = "alipay.private-key", encrypted = true)
     private volatile String privateKey;
 
     @ConfigValue("alipay.gateway-url")
@@ -320,7 +336,7 @@ public class PayService {
 ### 5.1 第一步：生成根密钥
 
 ```bash
-java -cp niming-lite-config-center-security-1.4.0.jar \
+java -cp niming-lite-config-center-security-1.0.2.jar \
   study.niming.lite.config.center.security.tool.RootKeyGenTool \
   --output /secure/root.key
 ```
@@ -357,7 +373,7 @@ java -Dconfig.root.key.path=/secure/root.key -jar your-app.jar
 # 明文通过环境变量传入，不在命令行中直接传值
 export CONFIG_PLAIN_VALUE="your-secret-value"
 
-java -cp niming-lite-config-center-security-1.4.0.jar \
+java -cp niming-lite-config-center-security-1.0.2.jar \
   study.niming.lite.config.center.security.tool.ConfigEncryptTool \
   --root-key-path /secure/root.key \
   --value-env CONFIG_PLAIN_VALUE \
@@ -386,7 +402,7 @@ redis-cli SET "my-app:pay.alipay.secret.key" \
 ### 5.5 第五步：在代码中使用
 
 ```java
-@EncryptedValue("pay.alipay.secret.key")
+@ConfigValue(value = "pay.alipay.secret.key", encrypted = true)
 private volatile String alipaySecretKey;
 // 启动后 alipaySecretKey 自动被注入解密后的明文值
 ```
@@ -398,7 +414,7 @@ private volatile String alipaySecretKey;
 定期轮换 CEK 是安全最佳实践，建议每季度执行一次。
 
 ```bash
-java -cp niming-lite-config-center-security-1.4.0.jar \
+java -cp niming-lite-config-center-security-1.0.2.jar \
   study.niming.lite.config.center.security.tool.CekRotateTool \
   --root-key-path /secure/root.key \
   --redis-host 127.0.0.1 \
@@ -488,7 +504,7 @@ bash start.sh
 
 ```bash
 java -Dconfig.root.key.path=~/.niming-lite-config-center/root.key \
-     -jar niming-lite-config-center-manager-1.4.0.jar \
+     -jar niming-lite-config-center-manager-1.0.2.jar \
      --server.port=8081 \
      --niming.lite.config.center.redis-host=127.0.0.1 \
      --niming.lite.config.center.redis-port=6379 \
@@ -549,14 +565,14 @@ java -Dconfig.root.key.path=~/.niming-lite-config-center/root.key \
 | `/api/health` | GET | 健康检查 | - |
 | `/api/context` | GET | 获取当前 namespace/env | - |
 | `/api/context` | POST | 切换 namespace/env | `{"namespace":"x","env":"y"}` |
-| `/api/configs` | GET | 获取所有配置（返回完整 ConfigMeta 列表） | - |
-| `/api/configs/{key}` | GET | 获取单个配置（返回完整 ConfigMeta） | - |
-| `/api/configs/{key}/save` | POST | 保存配置 | `{"value":"xxx","type":"INTEGER","desc":"说明","encrypted":false}` |
-| `/api/configs/{key}/delete` | POST | 删除配置 | - |
-| `/api/configs/{key}/encrypt` | POST | 加密并保存配置 | `{"plainText":"xxx","type":"STRING","desc":"说明"}` |
-| `/api/configs/{key}/decrypt` | POST | 解密查看明文（不修改 Redis） | - |
-| `/api/configs/{key}/ciphertext` | POST | 仅加密明文，返回密文（不写入 Redis） | `{"plainText":"xxx"}` |
-| `/api/encrypt` | POST | 加密明文（不写入 Redis，兼容旧接口） | `{"plainText":"xxx"}` |
+| `/api/configs` | GET | 获取所有配置（SCAN 游标迭代） | - |
+| `/api/configs/{key:.+}` | GET | 获取单个配置（返回完整 ConfigMeta） | - |
+| `/api/configs/save` | POST | 保存配置 | `{"key":"xxx","value":"yyy","type":"INTEGER","desc":"说明","encrypted":false}` |
+| `/api/configs/{key:.+}/delete` | POST | 删除配置 | - |
+| `/api/configs/encrypt` | POST | 加密并保存配置 | `{"key":"xxx","plainText":"yyy","type":"STRING","desc":"说明"}` |
+| `/api/configs/{key:.+}/decrypt` | POST | 解密查看明文（不修改 Redis） | - |
+| `/api/configs/{key:.+}/ciphertext` | GET | 获取密文原文（不解密） | - |
+| `/api/encrypt` | POST | 加密明文（不写入 Redis） | `{"plainText":"xxx"}` |
 | `/api/cek/version` | GET | 查询 CEK 版本 | - |
 | `/api/cek/init` | POST | 初始化 CEK | - |
 
@@ -588,14 +604,17 @@ java -Dconfig.root.key.path=~/.niming-lite-config-center/root.key \
 }
 ```
 
-**`/api/configs/{key}/save` 请求体说明**：
+**`/api/configs/save` 请求体说明**：
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
+| `key` | String | 是 | 配置键（不含 namespace 前缀） |
 | `value` | String | 是 | 配置值（明文） |
 | `type` | String | 否 | 数据类型，默认 `STRING`，可选值：`STRING`/`INTEGER`/`LONG`/`BOOLEAN`/`DOUBLE`/`FLOAT`/`JSON` |
 | `desc` | String | 否 | 配置说明 |
 | `encrypted` | boolean | 否 | 是否加密存储，默认 `false` |
+
+> **注意**：save 和 encrypt 接口的 key 通过请求体传递，不放在 URL 路径中。这样可以完全避免含点号的 key（如 `alipay.mp.shouxinzhushou.secret`）被 Spring MVC 识别为文件扩展名而截断导致 404/500 错误。
 
 ---
 
@@ -803,7 +822,7 @@ A：检查 Redis 是否开启了 Keyspace Notification。执行 `redis-cli CONFI
 
 **Q：@EagerValue 标注的配置没有生效**
 
-A：确认 `@EagerValue` 字段所在类与 Spring Boot 主类在同一包或子包下（扫描范围限制）。也可通过 `niming.lite.config.center.eager-keys` 配置项补充额外的 key。
+A：确认 `@EagerValue` 字段所在类与 Spring Boot 主类在同一包或子包下（扫描范围限制）。如果字段在内嵌类中，可在 `niming.lite.config.center.scan-package` 中使用 `nested:` 协议前缀指定外层类（如 `nested:com.example.Outer`）。也可通过 `niming.lite.config.center.eager-keys` 配置项补充额外的 key。
 
 **Q：加密配置解密失败**
 
@@ -815,7 +834,7 @@ A：最常见原因是启动时未传入 `-Dconfig.root.key.path` JVM 参数，�
 
 **Q：保存 JSON 类型配置时报错**
 
-A：从 1.4.0 起，`type=JSON` 的配置值会进行严格 JSON 语法校验。请确认 value 是合法的 JSON 字符串，注意不能包含全角逗号（`，`）、全角括号等非标准字符。
+A：`type=JSON` 的配置值会进行严格 JSON 语法校验。请确认 value 是合法的 JSON 字符串，注意不能包含全角逗号（`，`）、全角括号等非标准字符。
 
 **Q：如何禁用配置中心（如单元测试）**
 
@@ -847,7 +866,9 @@ A：在配置列表中，加密类型的配置行会显示「查看明文」按�
 
 ## 十五、注意事项
 
-- 所有使用 `@ConfigValue` / `@EncryptedValue` 的字段必须声明为 `volatile`
+- 所有使用 `@ConfigValue` 的字段必须声明为 `volatile`（含 `encrypted = true` 的加密配置字段）
+- `@EagerValue` 支持 `String` 及复合对象（POJO、`List`、`Map` 等）类型字段；`String` 类型字段本身不会被注入值，实际值通过 `@Value("${key}")` 从 Environment 读取；复合对象类型字段会被直接注入
+- 审计日志只在配置值真正发生变化时才写入；JSON 类型配置通过 `JsonNode.equals` 做语义比较，复合对象先序列化为 JSON 再比较，消除字段顺序差异导致的误判
 - 根密钥文件不得提交到代码仓库，建议通过密钥管理系统（KMS）或 Secret 管理工具分发
 - Redis 密码、根密钥路径等敏感信息不得明文写入配置文件，应通过环境变量注入
 - `@EagerValue` 适用于连接类配置（数据库、Redis、MQ 等），普通业务配置使用 `@ConfigValue`

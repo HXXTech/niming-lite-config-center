@@ -72,6 +72,17 @@ public class LocalYamlPersistent implements ConfigPersistent {
         saveToFile(fileName, namespace, key, value);
     }
 
+    /**
+     * 配置刷新路径专用写入（Keyspace 通知 / 定时同步触发）。
+     * <p>
+     * 与 {@link #save} 逻辑相同：将最新值同步到本地 YAML，
+     * 保证下次重新部署时本地降级缓存是最新的。
+     */
+    @Override
+    public void saveOnRefresh(String namespace, String key, String value) {
+        save(namespace, key, value);
+    }
+
     @Override
     public void delete(String namespace, String key) {
         deleteFromFile(PLAIN_FILE, namespace, key);

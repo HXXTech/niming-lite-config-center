@@ -4,13 +4,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
 import study.niming.lite.config.center.annotation.ConfigValue;
-import study.niming.lite.config.center.annotation.EncryptedValue;
 import study.niming.lite.config.center.annotation.OnConfigChanged;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * 配置 Bean 索引。
@@ -23,6 +24,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>
  * 对于 {@link AbstractConfigDrivenHolder} 子类，扫描时自动将其绑定的所有 configKey
  * 注册 {@code rebuild} 内置回调，无需业务方手动添加 {@code @OnConfigChanged}。
+ * <p>
+ * 加密配置通过 {@link ConfigValue#encrypted()} 标识，索引阶段直接读取该属性。
  */
 public class BeanConfigIndex {
 
@@ -30,23 +33,38 @@ public class BeanConfigIndex {
 
     /**
      * configKey → 该 key 绑定的所有字段（含所属 Bean 实例）。
+     * <p>
+     * value 使用 {@link CopyOnWriteArrayList}：{@link ConfigRefresher} 在 Keyspace 监听线程并发读取，
+     * {@link #purgeDeadEntries()} 在定时同步线程写入，两者并发操作同一列表时需要线程安全。
      */
     private final Map<String, List<FieldBinding>> fieldIndex = new ConcurrentHashMap<>();
 
     /**
      * configKey → 该 key 触发的所有回调方法（含所属 Bean 实例）。
+     * <p>
+     * value 使用 {@link CopyOnWriteArrayList}，理由同上。
      */
     private final Map<String, List<MethodBinding>> callbackIndex = new ConcurrentHashMap<>();
 
     /**
      * 所有含配置注解的 Bean 及其全部字段绑定（用于全量刷新）。
+     * <p>
+     * 使用 {@link CopyOnWriteArrayList}，支持 {@link ConfigRefresher} 并发遍历与 {@link #purgeDeadEntries()} 并发清理。
      */
-    private final List<FieldBinding> allFieldBindings = new ArrayList<>();
+    private final List<FieldBinding> allFieldBindings = new CopyOnWriteArrayList<>();
 
     /**
      * 所有 {@link AbstractConfigDrivenHolder} 子类 Bean（用于启动时触发首次 rebuild）。
+     * <p>
+     * 使用 {@link WeakReference} 持有，防止 prototype Bean 被索引强引用导致无法被 GC 回收。
+     * 遍历时需通过 {@link WeakReference#get()} 判断 Bean 是否仍存活。
+     * <p>
+     * 使用 {@link CopyOnWriteArrayList}：{@link #purgeDeadEntries()} 在定时同步线程调用
+     * {@code removeIf()}，{@link #getHolderBeans()} 可能在其他线程并发遍历，
+     * 若使用普通 {@link ArrayList} 会抛出 {@link java.util.ConcurrentModificationException}。
      */
-    private final List<AbstractConfigDrivenHolder<?>> holderBeans = new ArrayList<>();
+    private final List<WeakReference<AbstractConfigDrivenHolder<?>>> holderBeans
+            = new CopyOnWriteArrayList<>();
 
     // ── 构建索引 ──────────────────────────────────────────────────────────────
 
@@ -55,28 +73,44 @@ public class BeanConfigIndex {
      * <p>
      * 应在 {@code ContextRefreshedEvent} 触发后、配置注入完成前调用，
      * 保证索引覆盖所有已注册的 Bean。
+     * <p>
+     * 返回本次扫描中发现的所有含 {@link ConfigValue} 注解的 Bean 列表，
+     * 供调用方（{@code onApplicationEvent}）直接用于全量注入，
+     * 避免调用方再次执行 {@code getBeansOfType(Object.class)} 造成二次全量扫描。
+     * 返回的列表为局部快照，用完即可丢弃，不会持久持有 Bean 强引用。
      *
      * @param applicationContext Spring 应用上下文
+     * @return 含 {@link ConfigValue} 注解的 Bean 列表（强引用快照，仅供本次注入使用）
      */
-    public void build(ApplicationContext applicationContext) {
+    public List<Object> build(ApplicationContext applicationContext) {
         fieldIndex.clear();
         callbackIndex.clear();
         allFieldBindings.clear();
+        // 必须清空：父子容器或测试场景下 build() 可能被多次调用，
+        // 若不清空会导致 holderBeans 重复追加，首次 rebuild 被触发多次。
+        holderBeans.clear();
 
         Map<String, Object> beans = applicationContext.getBeansOfType(Object.class);
         int fieldCount = 0;
         int callbackCount = 0;
+        // 收集有注解的 Bean，供调用方复用，避免二次全量扫描
+        List<Object> annotatedBeans = new ArrayList<>(64);
 
         for (Object bean : beans.values()) {
-            fieldCount += indexFields(bean);
+            int indexed = indexFields(bean);
+            fieldCount += indexed;
             callbackCount += indexCallbacks(bean);
+            if (indexed > 0) {
+                annotatedBeans.add(bean);
+            }
             if (bean instanceof AbstractConfigDrivenHolder) {
-                holderBeans.add((AbstractConfigDrivenHolder<?>) bean);
+                holderBeans.add(new WeakReference<>((AbstractConfigDrivenHolder<?>) bean));
             }
         }
 
-        log.info("配置中心索引构建完成：覆盖 {} 个字段绑定，{} 个回调方法，{} 个 Holder，涉及 {} 个 configKey",
-                fieldCount, callbackCount, holderBeans.size(), fieldIndex.size());
+        log.info("配置中心索引构建完成：覆盖 {} 个字段绑定，{} 个回调方法，{} 个 Holder，涉及 {} 个 configKey，{} 个含注解 Bean",
+                fieldCount, callbackCount, holderBeans.size(), fieldIndex.size(), annotatedBeans.size());
+        return annotatedBeans;
     }
 
     // ── 查询接口 ──────────────────────────────────────────────────────────────
@@ -107,10 +141,71 @@ public class BeanConfigIndex {
     }
 
     /**
-     * 返回所有 {@link AbstractConfigDrivenHolder} 子类 Bean（用于启动时触发首次 rebuild）。
+     * 返回所有存活的 {@link AbstractConfigDrivenHolder} 子类 Bean（用于启动时触发首次 rebuild）。
+     * <p>
+     * 已被 GC 回收的 prototype Bean 对应的 {@link WeakReference} 会返回 {@code null}，
+     * 此处自动过滤，调用方无需关心 Bean 生命周期。
      */
     public List<AbstractConfigDrivenHolder<?>> getHolderBeans() {
-        return Collections.unmodifiableList(holderBeans);
+        List<AbstractConfigDrivenHolder<?>> alive = new ArrayList<>(holderBeans.size());
+        for (WeakReference<AbstractConfigDrivenHolder<?>> ref : holderBeans) {
+            AbstractConfigDrivenHolder<?> holder = ref.get();
+            if (holder != null) {
+                alive.add(holder);
+            }
+        }
+        return Collections.unmodifiableList(alive);
+    }
+
+    /**
+     * 清理索引中已被 GC 回收的 prototype Bean 死条目。
+     * <p>
+     * prototype Bean 被回收后，其对应的 {@link FieldBinding} / {@link MethodBinding} /
+     * {@link WeakReference} 包装对象仍强引用在各集合中，不会自动移除，长期积累会造成内存膨胀。
+     * 本方法遍历四处集合，移除所有 {@code beanRef.get() == null} 的死条目。
+     * <p>
+     * 由 {@link ConfigRefresher#refreshAll()} 在每次全量同步时调用，无需单独调度。
+     *
+     * @return 本次清理的死条目总数
+     */
+    public int purgeDeadEntries() {
+        int count = 0;
+
+        // 清理 allFieldBindings
+        int before = allFieldBindings.size();
+        allFieldBindings.removeIf(b -> !b.isAlive());
+        count += before - allFieldBindings.size();
+
+        // 清理 fieldIndex 各 key 下的列表，移除空列表对应的 key
+        for (java.util.Iterator<Map.Entry<String, List<FieldBinding>>> it =
+                fieldIndex.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<String, List<FieldBinding>> entry = it.next();
+            int sizeBefore = entry.getValue().size();
+            entry.getValue().removeIf(b -> !b.isAlive());
+            count += sizeBefore - entry.getValue().size();
+            if (entry.getValue().isEmpty()) {
+                it.remove();
+            }
+        }
+
+        // 清理 callbackIndex 各 key 下的列表，移除空列表对应的 key
+        for (java.util.Iterator<Map.Entry<String, List<MethodBinding>>> it =
+                callbackIndex.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<String, List<MethodBinding>> entry = it.next();
+            int sizeBefore = entry.getValue().size();
+            entry.getValue().removeIf(b -> !b.isAlive());
+            count += sizeBefore - entry.getValue().size();
+            if (entry.getValue().isEmpty()) {
+                it.remove();
+            }
+        }
+
+        // 清理 holderBeans 中已回收的 WeakReference
+        int holderBefore = holderBeans.size();
+        holderBeans.removeIf(ref -> ref.get() == null);
+        count += holderBefore - holderBeans.size();
+
+        return count;
     }
 
     // ── 内部扫描逻辑 ──────────────────────────────────────────────────────────
@@ -119,16 +214,9 @@ public class BeanConfigIndex {
         int count = 0;
         for (Field field : ReflectionUtils.getAllFields(bean.getClass())) {
             ConfigValue cv = field.getAnnotation(ConfigValue.class);
-            EncryptedValue ev = field.getAnnotation(EncryptedValue.class);
-
             if (cv != null) {
-                FieldBinding binding = new FieldBinding(bean, field, cv.value(), false);
-                fieldIndex.computeIfAbsent(cv.value(), k -> new ArrayList<>()).add(binding);
-                allFieldBindings.add(binding);
-                count++;
-            } else if (ev != null) {
-                FieldBinding binding = new FieldBinding(bean, field, ev.value(), true);
-                fieldIndex.computeIfAbsent(ev.value(), k -> new ArrayList<>()).add(binding);
+                FieldBinding binding = new FieldBinding(bean, field, cv.value(), cv.encrypted());
+                fieldIndex.computeIfAbsent(cv.value(), k -> new CopyOnWriteArrayList<>()).add(binding);
                 allFieldBindings.add(binding);
                 count++;
             }
@@ -146,7 +234,7 @@ public class BeanConfigIndex {
             // 预先设置可访问，避免每次回调时重复调用 setAccessible
             method.setAccessible(true);
             for (String key : ann.keys()) {
-                callbackIndex.computeIfAbsent(key, k -> new ArrayList<>())
+                callbackIndex.computeIfAbsent(key, k -> new CopyOnWriteArrayList<>())
                         .add(new MethodBinding(bean, method));
                 count++;
             }
@@ -159,9 +247,9 @@ public class BeanConfigIndex {
                 // 遍历该 Bean 已索引的所有 configKey，逐一注册内置 rebuild 回调
                 for (Map.Entry<String, List<FieldBinding>> entry : fieldIndex.entrySet()) {
                     boolean belongsToThisBean = entry.getValue().stream()
-                            .anyMatch(fb -> fb.bean == bean);
+                            .anyMatch(fb -> fb.getBean() == bean);
                     if (belongsToThisBean) {
-                        callbackIndex.computeIfAbsent(entry.getKey(), k -> new ArrayList<>())
+                        callbackIndex.computeIfAbsent(entry.getKey(), k -> new CopyOnWriteArrayList<>())
                                 .add(new MethodBinding(bean, rebuildMethod));
                         count++;
                     }
@@ -180,33 +268,71 @@ public class BeanConfigIndex {
 
     /**
      * 字段绑定：记录 Bean 实例、字段、configKey 及是否为加密配置。
+     * <p>
+     * Bean 实例通过 {@link WeakReference} 持有，防止 prototype Bean 被索引强引用导致无法被 GC 回收。
+     * 使用前应先调用 {@link #getBean()} 并判断返回值是否为 {@code null}。
      */
     public static class FieldBinding {
-        public final Object bean;
+        private final WeakReference<Object> beanRef;
         public final Field field;
         public final String configKey;
         public final boolean isEncrypted;
 
         public FieldBinding(Object bean, Field field, String configKey, boolean isEncrypted) {
-            this.bean = bean;
+            this.beanRef = new WeakReference<>(bean);
             this.field = field;
             this.configKey = configKey;
             this.isEncrypted = isEncrypted;
             // 预先设置可访问，避免每次刷新时重复调用 setAccessible
             field.setAccessible(true);
         }
+
+        /**
+         * 获取绑定的 Bean 实例。
+         *
+         * @return Bean 实例，若已被 GC 回收则返回 {@code null}
+         */
+        public Object getBean() {
+            return beanRef.get();
+        }
+
+        /**
+         * 判断绑定的 Bean 是否仍存活（未被 GC 回收）。
+         */
+        public boolean isAlive() {
+            return beanRef.get() != null;
+        }
     }
 
     /**
      * 回调方法绑定：记录 Bean 实例和方法。
+     * <p>
+     * Bean 实例通过 {@link WeakReference} 持有，防止 prototype Bean 被索引强引用导致无法被 GC 回收。
+     * 使用前应先调用 {@link #getBean()} 并判断返回值是否为 {@code null}。
      */
     public static class MethodBinding {
-        public final Object bean;
+        private final WeakReference<Object> beanRef;
         public final Method method;
 
         public MethodBinding(Object bean, Method method) {
-            this.bean = bean;
+            this.beanRef = new WeakReference<>(bean);
             this.method = method;
+        }
+
+        /**
+         * 获取绑定的 Bean 实例。
+         *
+         * @return Bean 实例，若已被 GC 回收则返回 {@code null}
+         */
+        public Object getBean() {
+            return beanRef.get();
+        }
+
+        /**
+         * 判断绑定的 Bean 是否仍存活（未被 GC 回收）。
+         */
+        public boolean isAlive() {
+            return beanRef.get() != null;
         }
     }
 }

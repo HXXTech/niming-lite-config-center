@@ -82,6 +82,27 @@
         .form-row-inline { display: flex; gap: 12px; }
         .form-row-inline .form-row { flex: 1; }
 
+        /* Value tooltip */
+        .val-cell { position: relative; }
+        .val-cell .val-tooltip {
+            display: none;
+            position: fixed;
+            z-index: 8000;
+            max-width: 480px;
+            background: #1e2a38;
+            color: #e8edf2;
+            font-family: monospace;
+            font-size: 12px;
+            line-height: 1.6;
+            padding: 10px 14px;
+            border-radius: 7px;
+            box-shadow: 0 4px 16px rgba(0,0,0,.28);
+            white-space: pre-wrap;
+            word-break: break-all;
+            pointer-events: none;
+        }
+        .val-cell:hover .val-tooltip { display: block; }
+
         /* Encrypt */
         .section-title { font-size: 13px; color: #888; margin-bottom: 10px; }
         .encrypt-result { background: #f8f9fa; border: 1px solid #eee; border-radius: 6px; padding: 12px; font-family: monospace; font-size: 13px; word-break: break-all; margin-top: 10px; min-height: 40px; }
@@ -399,9 +420,17 @@
             const version   = item.version || 1;
             const updatedAt = item.updatedAt ? new Date(item.updatedAt).toLocaleString('zh-CN', {hour12:false}) : '-';
 
-            const displayValue = encrypted
-                ? '<span style="color:#bbb;font-style:italic">（已加密）</span>'
-                : (value.length > 60 ? escHtml(value.substring(0, 60)) + '<span style="color:#bbb">...</span>' : escHtml(value));
+            const TRUNCATE = 60;
+            let displayValue;
+            if (encrypted) {
+                displayValue = '<span style="color:#bbb;font-style:italic">（已加密）</span>';
+            } else if (value.length > TRUNCATE) {
+                displayValue = escHtml(value.substring(0, TRUNCATE))
+                    + '<span style="color:#bbb">...</span>'
+                    + '<span class="val-tooltip">' + escHtml(value) + '</span>';
+            } else {
+                displayValue = escHtml(value);
+            }
 
             const encBadge = encrypted
                 ? '<span class="badge badge-encrypted">加密</span>'
@@ -418,7 +447,7 @@
                 + '<td><div style="font-weight:500">' + escHtml(key) + '</div>'
                 + (desc ? '<div class="meta-desc">' + escHtml(desc) + '</div>' : '')
                 + '</td>'
-                + '<td style="font-family:monospace;font-size:12px">' + displayValue + '</td>'
+                + '<td class="val-cell" style="font-family:monospace;font-size:12px">' + displayValue + '</td>'
                 + '<td>' + typeBadge + '</td>'
                 + '<td>' + encBadge + '</td>'
                 + '<td><div class="meta-version">v' + version + '</div><div class="meta-version">' + updatedAt + '</div></td>'
@@ -487,12 +516,12 @@
         try {
             let url, body;
             if (encrypt) {
-                // 加密存储：走 /encrypt 接口，同时传 type/desc
-                url  = '/api/configs/' + encodeURIComponent(key) + '/encrypt';
-                body = { plainText: value, type: type, desc: desc };
+                // 加密存储：走 /encrypt 接口，同时传 key/type/desc
+                url  = '/api/configs/encrypt';
+                body = { key: key, plainText: value, type: type, desc: desc };
             } else {
-                url  = '/api/configs/' + encodeURIComponent(key) + '/save';
-                body = { value: value, type: type, desc: desc, encrypted: false };
+                url  = '/api/configs/save';
+                body = { key: key, value: value, type: type, desc: desc, encrypted: false };
             }
             const res = await fetch(url, {
                 method: 'POST',
@@ -652,6 +681,22 @@
             closeDecryptModal();
             closeCiphertextModal();
         }
+    });
+
+    // Value tooltip 跟随鼠标
+    document.addEventListener('mousemove', function(e) {
+        var tip = e.target.closest && e.target.closest('.val-cell') &&
+                  e.target.closest('.val-cell').querySelector('.val-tooltip');
+        if (!tip) return;
+        var GAP = 14;
+        var vw = window.innerWidth, vh = window.innerHeight;
+        var tw = tip.offsetWidth || 320, th = tip.offsetHeight || 60;
+        var left = e.clientX + GAP;
+        var top  = e.clientY + GAP;
+        if (left + tw > vw - 8) left = e.clientX - tw - GAP;
+        if (top  + th > vh - 8) top  = e.clientY - th - GAP;
+        tip.style.left = left + 'px';
+        tip.style.top  = top  + 'px';
     });
 </script>
 </body>

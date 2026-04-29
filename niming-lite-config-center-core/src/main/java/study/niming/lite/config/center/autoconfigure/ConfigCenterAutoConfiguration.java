@@ -1,7 +1,9 @@
 package study.niming.lite.config.center.autoconfigure;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -26,7 +28,6 @@ import study.niming.lite.config.center.core.*;
 import study.niming.lite.config.center.security.CekManager;
 import study.niming.lite.config.center.security.SecureConfigLoader;
 
-import javax.annotation.PreDestroy;
 import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
@@ -46,7 +47,7 @@ import java.util.stream.Collectors;
 @EnableConfigurationProperties(ConfigCenterProperties.class)
 @ConditionalOnProperty(prefix = "niming.lite.config.center", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class ConfigCenterAutoConfiguration
-        implements ApplicationListener<ContextRefreshedEvent> {
+        implements ApplicationListener<ContextRefreshedEvent>, DisposableBean {
 
     private static final Logger log = LoggerFactory.getLogger(ConfigCenterAutoConfiguration.class);
 
@@ -135,6 +136,19 @@ public class ConfigCenterAutoConfiguration
 
     // ── 核心组件 ──────────────────────────────────────────────────────────────
 
+    /**
+     * 配置中心共享 ObjectMapper 单例。
+     * <p>
+     * {@link ConfigInjector}、{@link ConfigRefresher} 共用同一实例，
+     * 避免多处 {@code new ObjectMapper()} 带来的重复初始化开销，
+     * 同时保证序列化/反序列化配置全局一致。
+     */
+    @Bean(name = "configCenterObjectMapper")
+    @ConditionalOnMissingBean(name = "configCenterObjectMapper")
+    public ObjectMapper configCenterObjectMapper() {
+        return new ObjectMapper();
+    }
+
     @Bean
     @ConditionalOnMissingBean
     public ConfigContext configContext(@Qualifier("configCenterRedisTemplate") StringRedisTemplate configCenterRedisTemplate,
@@ -151,8 +165,9 @@ public class ConfigCenterAutoConfiguration
     @Bean
     @ConditionalOnMissingBean
     public ConfigInjector configInjector(ConfigContext configContext,
-                                         SecureConfigLoader secureConfigLoader) {
-        return new ConfigInjector(configContext, secureConfigLoader);
+                                         SecureConfigLoader secureConfigLoader,
+                                         @Qualifier("configCenterObjectMapper") ObjectMapper configCenterObjectMapper) {
+        return new ConfigInjector(configContext, secureConfigLoader, configCenterObjectMapper);
     }
 
     @Bean
@@ -160,6 +175,16 @@ public class ConfigCenterAutoConfiguration
     public ConfigChecker configChecker(ConfigContext configContext,
                                        ConfigInjector configInjector) {
         return new ConfigChecker(applicationContext, configContext, configInjector);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public static EagerValueBeanPostProcessor eagerValueBeanPostProcessor() {
+        // BeanPostProcessor 在 Spring 容器早期初始化，此时普通 Bean 尚未就绪，
+        // 不能在工厂方法参数中注入 configCenterObjectMapper。
+        // ObjectMapper 通过 @Autowired(required=false) setter 延迟注入：
+        // 若容器后续能注入则共享单例，否则 EagerValueBeanPostProcessor 内部降级 new ObjectMapper()。
+        return new EagerValueBeanPostProcessor();
     }
 
     @Bean
@@ -172,8 +197,9 @@ public class ConfigCenterAutoConfiguration
     @ConditionalOnMissingBean
     public ConfigRefresher configRefresher(ConfigContext configContext,
                                            ConfigInjector configInjector,
-                                           BeanConfigIndex beanConfigIndex) {
-        return new ConfigRefresher(configContext, configInjector, properties, beanConfigIndex);
+                                           BeanConfigIndex beanConfigIndex,
+                                           @Qualifier("configCenterObjectMapper") ObjectMapper configCenterObjectMapper) {
+        return new ConfigRefresher(configContext, configInjector, properties, beanConfigIndex, configCenterObjectMapper);
     }
 
     // ── 动态刷新 ──────────────────────────────────────────────────────────────
@@ -241,14 +267,13 @@ public class ConfigCenterAutoConfiguration
         log.info("配置中心初始化，namespace={}, env={}, clusterMode={}",
                 properties.getNamespace(), properties.getEnv(), properties.isClusterMode());
 
-        // 先构建索引，后续刷新直接查表，无需再遍历全量 Bean
+        // 构建索引，同时返回含 @ConfigValue 注解的 Bean 列表，避免后续二次全量扫描
         BeanConfigIndex index = applicationContext.getBean(BeanConfigIndex.class);
-        index.build(applicationContext);
+        List<Object> annotatedBeans = index.build(applicationContext);
 
-        // 全量注入所有 Bean
+        // 仅对有注解的 Bean 执行注入，无需再遍历全量 Bean
         ConfigInjector injector = applicationContext.getBean(ConfigInjector.class);
-        applicationContext.getBeansOfType(Object.class).values()
-                .forEach(injector::inject);
+        annotatedBeans.forEach(injector::inject);
 
         // 字段注入完成后，触发所有 Holder 首次 rebuild，完成持有对象的初始构建
         index.getHolderBeans().forEach(holder -> {
@@ -292,7 +317,7 @@ public class ConfigCenterAutoConfiguration
         }
     }
 
-    @PreDestroy
+    @Override
     public void destroy() {
         log.info("配置中心关闭，释放后台线程资源");
         // 用 try-catch 包裹每个 getBean，防止容器未完整初始化时（如 validateNamespace 失败）

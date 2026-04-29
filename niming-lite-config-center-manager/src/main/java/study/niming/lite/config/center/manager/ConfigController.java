@@ -94,22 +94,50 @@ public class ConfigController {
 
     /**
      * 获取所有配置（当前 namespace 下），返回结构化 ConfigMeta 列表。
+     * <p>
+     * 使用 {@code SCAN} 游标迭代替代 {@code KEYS *}，避免在配置项较多时阻塞 Redis 主线程。
+     * {@code SCAN} 每次迭代返回少量结果，对 Redis 的影响分散到多次网络往返，
+     * 不会产生单次长时间阻塞。
      */
     @GetMapping("/configs")
     public ResponseEntity<Map<String, Object>> listConfigs() {
         try {
             String pattern = properties.buildRedisKey("*");
-            Set<String> keys = redisTemplate.keys(pattern);
-            List<Map<String, Object>> configs = new ArrayList<>();
-            if (keys != null) {
-                List<String> sortedKeys = new ArrayList<>(keys);
-                Collections.sort(sortedKeys);
-                for (String fullKey : sortedKeys) {
-                    String rawJson = redisTemplate.opsForValue().get(fullKey);
-                    String shortKey = stripNamespacePrefix(fullKey);
-                    ConfigMeta meta = ConfigMeta.parse(rawJson);
-                    configs.add(buildConfigView(shortKey, meta));
+            // SCAN 游标迭代：每批最多扫描 100 个 slot，不阻塞 Redis 主线程
+            org.springframework.data.redis.core.ScanOptions scanOptions =
+                    org.springframework.data.redis.core.ScanOptions.scanOptions()
+                            .match(pattern)
+                            .count(100)
+                            .build();
+
+            Set<String> keys = new java.util.LinkedHashSet<>();
+            try (org.springframework.data.redis.core.Cursor<String> cursor =
+                         redisTemplate.scan(scanOptions)) {
+                while (cursor.hasNext()) {
+                    keys.add(cursor.next());
                 }
+            }
+
+            List<String> sortedKeys = new ArrayList<>(keys);
+            Collections.sort(sortedKeys);
+
+            List<Map<String, Object>> configs = new ArrayList<>();
+            for (String fullKey : sortedKeys) {
+                String shortKey = stripNamespacePrefix(fullKey);
+                // 跳过 CEK 等系统内部 key
+                if (shortKey.startsWith("cek:")) {
+                    continue;
+                }
+                String rawJson = redisTemplate.opsForValue().get(fullKey);
+                ConfigMeta meta;
+                try {
+                    meta = ConfigMeta.parse(rawJson);
+                } catch (Exception parseEx) {
+                    // 旧格式裸字符串：包装为 STRING 类型的 ConfigMeta，标注来源
+                    log.warn("key [{}] 非 ConfigMeta 格式，按裸字符串处理: {}", fullKey, parseEx.getMessage());
+                    meta = new ConfigMeta(rawJson, DataType.STRING, "⚠️ 旧格式（非 ConfigMeta）", false);
+                }
+                configs.add(buildConfigView(shortKey, meta));
             }
             return ok(configs);
         } catch (Exception e) {
@@ -121,7 +149,7 @@ public class ConfigController {
     /**
      * 获取单个配置，返回结构化 ConfigMeta。
      */
-    @GetMapping("/configs/{key}")
+    @GetMapping("/configs/{key:.+}")
     public ResponseEntity<Map<String, Object>> getConfig(@PathVariable String key) {
         try {
             String fullKey = properties.buildRedisKey(key);
@@ -141,16 +169,22 @@ public class ConfigController {
      * <p>
      * 请求体字段：
      * <ul>
+     *   <li>{@code key}       — 配置键（必填）</li>
      *   <li>{@code value}     — 配置值（必填）</li>
      *   <li>{@code type}      — 数据类型，见 {@link DataType}，默认 STRING</li>
      *   <li>{@code desc}      — 配置说明（可选）</li>
      *   <li>{@code encrypted} — 是否加密存储，{@code true} 时自动加密 value（可选，默认 false）</li>
      * </ul>
      */
-    @PostMapping("/configs/{key}/save")
-    public ResponseEntity<Map<String, Object>> setConfig(@PathVariable String key,
-                                                          @RequestBody Map<String, Object> body) {
+    @PostMapping("/configs/save")
+    public ResponseEntity<Map<String, Object>> setConfig(@RequestBody Map<String, Object> body) {
         try {
+            String key = (String) body.get("key");
+            if (key == null || key.trim().isEmpty()) {
+                return error("key 不能为空");
+            }
+            key = key.trim();
+
             String value = (String) body.get("value");
             if (value == null) {
                 return error("value 不能为空");
@@ -215,7 +249,7 @@ public class ConfigController {
     /**
      * 删除配置。
      */
-    @PostMapping("/configs/{key}/delete")
+    @PostMapping("/configs/{key:.+}/delete")
     public ResponseEntity<Map<String, Object>> deleteConfig(@PathVariable String key) {
         try {
             String fullKey = properties.buildRedisKey(key);
@@ -262,7 +296,7 @@ public class ConfigController {
     /**
      * 解密指定 key 的密文，返回明文（不修改 Redis）。
      */
-    @PostMapping("/configs/{key}/decrypt")
+    @PostMapping("/configs/{key:.+}/decrypt")
     public ResponseEntity<Map<String, Object>> decryptConfig(@PathVariable String key) {
         try {
             String fullKey = properties.buildRedisKey(key);
@@ -299,7 +333,7 @@ public class ConfigController {
     /**
      * 获取密文原文（不解密，仅返回 Redis 中存储的密文字符串）。
      */
-    @GetMapping("/configs/{key}/ciphertext")
+    @GetMapping("/configs/{key:.+}/ciphertext")
     public ResponseEntity<Map<String, Object>> getCipherText(@PathVariable String key) {
         try {
             String fullKey = properties.buildRedisKey(key);
@@ -323,10 +357,15 @@ public class ConfigController {
     /**
      * 加密明文并直接写入 Redis（更新 ConfigMeta）。
      */
-    @PostMapping("/configs/{key}/encrypt")
-    public ResponseEntity<Map<String, Object>> encryptAndSave(@PathVariable String key,
-                                                               @RequestBody Map<String, Object> body) {
+    @PostMapping("/configs/encrypt")
+    public ResponseEntity<Map<String, Object>> encryptAndSave(@RequestBody Map<String, Object> body) {
         try {
+            String key = (String) body.get("key");
+            if (key == null || key.trim().isEmpty()) {
+                return error("key 不能为空");
+            }
+            key = key.trim();
+
             String plainText = (String) body.get("plainText");
             if (plainText == null || plainText.isEmpty()) {
                 return error("plainText 不能为空");
