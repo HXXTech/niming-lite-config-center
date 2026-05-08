@@ -13,6 +13,17 @@ import java.util.Set;
 /**
  * 根密钥加载器。
  * <p>
+ * 支持两种模式：
+ * <ol>
+ *   <li><b>单一密钥模式</b>：所有 namespace 共用同一个 root.key，
+ *       通过 JVM 参数 {@code -Dconfig.root.key.path=} 指定文件路径。</li>
+ *   <li><b>按 namespace 隔离模式</b>：每个 namespace 使用独立的 root.key，
+ *       通过 JVM 参数 {@code -Dconfig.root.key.dir=} 指定目录，
+ *       文件命名规则为 {@code {namespace}.key}（如 {@code mail-box.key}）。
+ *       若目录下不存在对应 namespace 的密钥文件，则回退到目录下的 {@code default.key}，
+ *       再回退到单一密钥模式（{@code -Dconfig.root.key.path=}）。</li>
+ * </ol>
+ * <p>
  * 安全规范：
  * <ul>
  *   <li>根密钥必须以 byte[] 形式使用，禁止转为 String</li>
@@ -24,11 +35,14 @@ public class RootKeyLoader {
 
     private static final Logger log = LoggerFactory.getLogger(RootKeyLoader.class);
 
-    /** 默认根密钥路径 */
+    /** 默认根密钥路径（单一密钥模式） */
     private static final String DEFAULT_KEY_PATH = "/secure/root.key";
 
-    /** JVM 参数名 */
-    private static final String JVM_PARAM = "config.root.key.path";
+    /** JVM 参数：单一密钥文件路径 */
+    private static final String JVM_PARAM_PATH = "config.root.key.path";
+
+    /** JVM 参数：按 namespace 隔离的密钥目录 */
+    private static final String JVM_PARAM_DIR = "config.root.key.dir";
 
     /** AES-256 要求密钥长度为 32 字节 */
     private static final int REQUIRED_KEY_LENGTH = 32;
@@ -37,7 +51,7 @@ public class RootKeyLoader {
     }
 
     /**
-     * 加载根密钥。
+     * 加载根密钥（单一密钥模式）。
      * <p>
      * 优先级：JVM 参数 {@code -Dconfig.root.key.path=} > 默认路径 {@code /secure/root.key}
      *
@@ -45,8 +59,62 @@ public class RootKeyLoader {
      * @throws RootKeyException 密钥文件不存在、权限不足或长度不符时抛出
      */
     public static byte[] load() {
-        String keyPath = System.getProperty(JVM_PARAM, DEFAULT_KEY_PATH);
+        String keyPath = System.getProperty(JVM_PARAM_PATH, DEFAULT_KEY_PATH);
         return loadFromPath(keyPath);
+    }
+
+    /**
+     * 按 namespace 加载根密钥（namespace 隔离模式）。
+     * <p>
+     * 查找优先级（从高到低）：
+     * <ol>
+     *   <li>{@code keyDir}/{namespace}.key</li>
+     *   <li>{@code keyDir}/default.key（通用回退）</li>
+     *   <li>JVM 参数 {@code -Dconfig.root.key.path=} 指定的单一密钥文件</li>
+     *   <li>默认路径 {@code /secure/root.key}</li>
+     * </ol>
+     *
+     * @param namespace namespace 名称（如 {@code mail-box}、{@code default}）
+     * @param keyDir    密钥目录路径，为 null 或空时退化为单一密钥模式
+     * @return 32 字节根密钥，调用方使用后必须调用 {@link #wipe(byte[])} 清零
+     * @throws RootKeyException 所有候选路径均不存在或不可用时抛出
+     */
+    public static byte[] loadForNamespace(String namespace, String keyDir) {
+        if (keyDir != null && !keyDir.trim().isEmpty()) {
+            String dir = keyDir.trim();
+
+            // 1. 优先查找 {dir}/{namespace}.key
+            String nsKeyPath = dir + "/" + namespace + ".key";
+            if (Files.exists(Paths.get(nsKeyPath))) {
+                log.debug("按 namespace 加载根密钥: namespace={}, path={}", namespace, nsKeyPath);
+                return loadFromPath(nsKeyPath);
+            }
+
+            // 2. 回退到 {dir}/default.key
+            String defaultKeyPath = dir + "/default.key";
+            if (Files.exists(Paths.get(defaultKeyPath))) {
+                log.debug("namespace [{}] 无专属密钥，回退到 default.key: {}", namespace, defaultKeyPath);
+                return loadFromPath(defaultKeyPath);
+            }
+
+            log.debug("密钥目录 [{}] 下未找到 namespace [{}] 或 default.key，回退到单一密钥模式", dir, namespace);
+        }
+
+        // 3. 回退到单一密钥模式
+        return load();
+    }
+
+    /**
+     * 按 namespace 加载根密钥，自动从 JVM 参数 {@code -Dconfig.root.key.dir=} 读取目录。
+     * <p>
+     * 等价于 {@code loadForNamespace(namespace, System.getProperty("config.root.key.dir"))}。
+     *
+     * @param namespace namespace 名称
+     * @return 32 字节根密钥
+     */
+    public static byte[] loadForNamespace(String namespace) {
+        String keyDir = System.getProperty(JVM_PARAM_DIR);
+        return loadForNamespace(namespace, keyDir);
     }
 
     /**
@@ -60,7 +128,8 @@ public class RootKeyLoader {
 
         if (!Files.exists(path)) {
             throw new RootKeyException("根密钥文件不存在: " + keyPath
-                    + "，请通过 -D" + JVM_PARAM + "= 指定正确路径");
+                    + "，请通过 -D" + JVM_PARAM_PATH + "= 指定正确路径，"
+                    + "或通过 -D" + JVM_PARAM_DIR + "= 指定密钥目录");
         }
 
         if (!Files.isReadable(path)) {

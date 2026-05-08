@@ -9,8 +9,7 @@ import java.io.IOException;
 /**
  * 配置元数据模型。
  * <p>
- * Redis 中每个 Key 对应的 Value 不再是裸字符串，而是序列化为 JSON 的 {@code ConfigMeta} 对象。
- * 结构示例：
+ * Redis 中每个 Key 对应的 Value 均序列化为 JSON 的 {@code ConfigMeta} 对象，示例：
  * <pre>
  * {
  *   "value":     "jdbc:mysql://localhost:3306/db",
@@ -22,19 +21,6 @@ import java.io.IOException;
  *   "updatedBy": "admin"
  * }
  * </pre>
- *
- * <h3>字段说明</h3>
- * <ul>
- *   <li>{@link #value}     — 配置值（明文或密文）</li>
- *   <li>{@link #type}      — 数据类型，见 {@link DataType}，默认 {@link DataType#STRING}</li>
- *   <li>{@link #desc}      — 配置说明，可为空</li>
- *   <li>{@link #encrypted} — 是否加密，{@code true} 时 value 为密文</li>
- *   <li>{@link #version}   — 乐观版本号，每次写入自增</li>
- *   <li>{@link #updatedAt} — 最后更新时间戳（毫秒）</li>
- *   <li>{@link #updatedBy} — 最后更新人，固定为 {@code "admin"}</li>
- * </ul>
- *
- * <p>通过 {@link #parse(String)} 从 Redis 读取的 JSON 字符串反序列化为 ConfigMeta 对象。
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -44,41 +30,29 @@ public class ConfigMeta {
 
     /** 配置值（明文或密文） */
     private String value;
-
     /** 数据类型，默认 STRING */
     private DataType type = DataType.STRING;
-
     /** 配置说明 */
     private String desc;
-
-    /** 是否加密 */
+    /** 是否加密，{@code true} 时 value 为密文 */
     private boolean encrypted = false;
-
     /** 乐观版本号，每次写入自增 */
     private long version = 1L;
-
     /** 最后更新时间戳（毫秒） */
     private long updatedAt;
-
     /** 最后更新人 */
     private String updatedBy = "admin";
-
-    // ── 构造方法 ──────────────────────────────────────────────────────────────
 
     public ConfigMeta() {
     }
 
-    /**
-     * 快速构造：仅指定 value，其余字段使用默认值。
-     */
+    /** 快速构造：仅指定 value，其余字段使用默认值。 */
     public ConfigMeta(String value) {
         this.value = value;
         this.updatedAt = System.currentTimeMillis();
     }
 
-    /**
-     * 完整构造。
-     */
+    /** 完整构造。 */
     public ConfigMeta(String value, DataType type, String desc, boolean encrypted) {
         this.value = value;
         this.type = type != null ? type : DataType.STRING;
@@ -90,9 +64,8 @@ public class ConfigMeta {
     // ── 序列化 / 反序列化 ─────────────────────────────────────────────────────
 
     /**
-     * 将当前对象序列化为 JSON 字符串，用于写入 Redis。
+     * 序列化为 JSON 字符串，用于写入 Redis。
      *
-     * @return JSON 字符串
      * @throws RuntimeException 序列化失败时抛出
      */
     public String toJson() {
@@ -104,24 +77,17 @@ public class ConfigMeta {
     }
 
     /**
-     * 从 Redis 中读取的 JSON 字符串反序列化为 {@link ConfigMeta}。
+     * 从 Redis 读取的 JSON 字符串反序列化为 {@link ConfigMeta}。
+     * <p>
+     * 兼容旧版裸字符串：非 JSON 格式时直接作为 value 包装返回。
      *
-     * @param json Redis 中存储的 JSON 字符串
-     * @return 解析后的 ConfigMeta，json 为 null 时返回 null
+     * @param json Redis 中存储的字符串，为 null 时返回 null
      * @throws RuntimeException JSON 解析失败时抛出
      */
     public static ConfigMeta parse(String json) {
-        if (json == null) {
-            return null;
-        }
-        // 空字符串：Redis 中存储的是裸空值，视为 value="" 的明文配置
-        if (json.trim().isEmpty()) {
-            return new ConfigMeta("");
-        }
-        // 非 JSON 格式（旧版裸字符串兼容）：直接作为 value
-        if (!json.trim().startsWith("{")) {
-            return new ConfigMeta(json);
-        }
+        if (json == null) return null;
+        if (json.trim().isEmpty()) return new ConfigMeta("");
+        if (!json.trim().startsWith("{")) return new ConfigMeta(json);
         try {
             return MAPPER.readValue(json, ConfigMeta.class);
         } catch (IOException e) {
@@ -133,26 +99,15 @@ public class ConfigMeta {
 
     /**
      * 校验 {@link #value} 是否符合 {@link #type} 的格式要求。
-     * <p>
-     * 加密配置（{@code encrypted=true}）的值为密文，跳过类型校验直接返回 {@code true}。
-     *
-     * @return {@code true} 表示合法
+     * 加密配置（{@code encrypted=true}）跳过校验，直接返回 {@code true}。
      */
     public boolean isValueValid() {
-        if (encrypted) {
-            // 密文不做类型校验
-            return true;
-        }
-        if (type == null) {
-            return true;
-        }
+        if (encrypted || type == null) return true;
         return type.isValid(value);
     }
 
     /**
      * 写入前校验，不合法时抛出 {@link IllegalArgumentException}。
-     *
-     * @throws IllegalArgumentException 类型不匹配时
      */
     public void validateOrThrow() {
         if (!isValueValid()) {
@@ -164,10 +119,9 @@ public class ConfigMeta {
     // ── 版本自增 ──────────────────────────────────────────────────────────────
 
     /**
-     * 基于旧版本创建新版本的 ConfigMeta（版本号 +1，更新时间戳）。
+     * 基于旧版本递增版本号并更新时间戳。
      *
-     * @param oldMeta 旧版本，可为 null（首次写入时传 null，版本从 1 开始）
-     * @return 新版本 ConfigMeta（当前对象的 version/updatedAt 已更新）
+     * @param oldMeta 旧版本，首次写入时传 null（版本从 1 开始）
      */
     public ConfigMeta withNextVersion(ConfigMeta oldMeta) {
         this.version = (oldMeta != null ? oldMeta.version : 0L) + 1L;
@@ -177,61 +131,26 @@ public class ConfigMeta {
 
     // ── Getter / Setter ───────────────────────────────────────────────────────
 
-    public String getValue() {
-        return value;
-    }
+    public String getValue() { return value; }
+    public void setValue(String value) { this.value = value; }
 
-    public void setValue(String value) {
-        this.value = value;
-    }
+    public DataType getType() { return type; }
+    public void setType(DataType type) { this.type = type; }
 
-    public DataType getType() {
-        return type;
-    }
+    public String getDesc() { return desc; }
+    public void setDesc(String desc) { this.desc = desc; }
 
-    public void setType(DataType type) {
-        this.type = type;
-    }
+    public boolean isEncrypted() { return encrypted; }
+    public void setEncrypted(boolean encrypted) { this.encrypted = encrypted; }
 
-    public String getDesc() {
-        return desc;
-    }
+    public long getVersion() { return version; }
+    public void setVersion(long version) { this.version = version; }
 
-    public void setDesc(String desc) {
-        this.desc = desc;
-    }
+    public long getUpdatedAt() { return updatedAt; }
+    public void setUpdatedAt(long updatedAt) { this.updatedAt = updatedAt; }
 
-    public boolean isEncrypted() {
-        return encrypted;
-    }
-
-    public void setEncrypted(boolean encrypted) {
-        this.encrypted = encrypted;
-    }
-
-    public long getVersion() {
-        return version;
-    }
-
-    public void setVersion(long version) {
-        this.version = version;
-    }
-
-    public long getUpdatedAt() {
-        return updatedAt;
-    }
-
-    public void setUpdatedAt(long updatedAt) {
-        this.updatedAt = updatedAt;
-    }
-
-    public String getUpdatedBy() {
-        return updatedBy;
-    }
-
-    public void setUpdatedBy(String updatedBy) {
-        this.updatedBy = updatedBy;
-    }
+    public String getUpdatedBy() { return updatedBy; }
+    public void setUpdatedBy(String updatedBy) { this.updatedBy = updatedBy; }
 
     @Override
     public String toString() {

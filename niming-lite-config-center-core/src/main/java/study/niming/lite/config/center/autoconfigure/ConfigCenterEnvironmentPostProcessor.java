@@ -499,9 +499,6 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
     }
 
     private String buildRedisKey(EagerLoadConfig cfg, String key) {
-        if (cfg.clusterMode) {
-            return cfg.env + ":" + cfg.namespace + ":" + key;
-        }
         return cfg.namespace + ":" + key;
     }
 
@@ -668,7 +665,6 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
          */
         char[] redisPassword;
         int    redisDb;
-        boolean clusterMode;
         String env;
         String namespace;
         int    cekVersion;
@@ -683,7 +679,6 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             cfg.redisPassword = rawPwd.toCharArray();
             // rawPwd 是 String，不可变，无法清零其底层 char[]，但不再持有引用，GC 后可回收。
             // cfg.redisPassword（char[]）在 loadEagerProperties 结束时由调用方主动清零。
-            cfg.clusterMode   = Boolean.parseBoolean(env.getProperty("niming.lite.config.center.cluster-mode", "false"));
             cfg.env           = env.getProperty("niming.lite.config.center.env",
                                     env.getProperty("spring.profiles.active", "prod"));
             cfg.namespace     = env.getProperty("niming.lite.config.center.namespace",
@@ -696,15 +691,165 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             cfg.cacheDir      = env.getProperty("user.home",
                                     System.getProperty("user.home")) + "/.niming-lite-config-center/cache";
 
-            String explicitDb = env.getProperty("niming.lite.config.center.redis-db");
-            if (explicitDb != null && !explicitDb.isEmpty()) {
-                cfg.redisDb = Integer.parseInt(explicitDb);
-            } else {
-                String mappedDb = env.getProperty("niming.lite.config.center.env-db-mapping." + cfg.env);
-                cfg.redisDb = (mappedDb != null && !mappedDb.isEmpty())
-                        ? Integer.parseInt(mappedDb) : 0;
-            }
+            // DB 编号由管理端集中维护：连 DB0 读准入记录（config-center:app:{namespace}），
+            // 解析当前 env 对应的 assignedDb；解析失败则快速失败，应用无法启动。
+            cfg.redisDb = resolveDbFromSystemRedis(cfg);
             return cfg;
+        }
+
+        /**
+         * 在 EagerValue 阶段（EnvironmentPostProcessor）通过 {@link RawRedisClient} 连接 DB0，
+         * 读取 {@code config-center:app:{namespace}} 准入记录，解析当前 env 对应的 {@code assignedDb}。
+         * <p>
+         * DB0 不可达、准入记录不存在、env 未注册或已禁用时均快速失败，应用无法启动。
+         *
+         * @param cfg 已填充 redisHost/redisPort/redisPassword/eagerTimeoutMs/namespace/env 的配置对象
+         * @return 业务配置所在的 Redis DB 编号
+         * @throws IllegalStateException DB0 不可达或准入记录无效时
+         */
+        private static int resolveDbFromSystemRedis(EagerLoadConfig cfg) {
+            Logger log = LoggerFactory.getLogger(ConfigCenterEnvironmentPostProcessor.class);
+            String appKey = "config-center:app:" + cfg.namespace;
+            RawRedisClient db0Client = null;
+            String json;
+            try {
+                db0Client = new RawRedisClient(cfg.redisHost, cfg.redisPort,
+                        cfg.redisPassword != null ? cfg.redisPassword.clone() : null,
+                        0, cfg.eagerTimeoutMs);
+                json = db0Client.get(appKey);
+            } catch (Exception e) {
+                throw new IllegalStateException(
+                        "配置中心 EagerValue 初始化失败：连接 DB0 读取准入记录时出错，应用无法启动。"
+                        + "请确认 Redis 连接配置正确且管理端已启动。原因: " + e.getMessage());
+            } finally {
+                if (db0Client != null) {
+                    try { db0Client.close(); } catch (Exception ignored) { }
+                }
+            }
+
+            if (json == null || json.trim().isEmpty()) {
+                throw new IllegalStateException(
+                        "配置中心 EagerValue 初始化失败：应用 '" + cfg.namespace + "' 尚未在配置中心注册"
+                        + "（DB0 中未找到 Key=" + appKey + "）。请联系管理员在管理后台完成注册后再启动。");
+            }
+
+            int db = parseAssignedDb(json, cfg.env, cfg.namespace, log);
+            if (db < 0) {
+                throw new IllegalStateException(
+                        "配置中心 EagerValue 初始化失败：应用 '" + cfg.namespace + "' 在环境 '"
+                        + cfg.env + "' 的准入记录无效（未注册、已禁用或 assignedDb 非法）。"
+                        + "请联系管理员检查准入记录后再启动。");
+            }
+
+            log.info("EagerValue：从 DB0 准入记录解析业务 DB，namespace={}, env={} -> DB{}",
+                    cfg.namespace, cfg.env, db);
+            return db;
+        }
+
+        /**
+         * 解析准入记录 JSON 数组，匹配 env 返回 assignedDb。
+         * JSON 格式：{@code [{"env":"test","assignedDb":5,"status":"active",...}, ...]}
+         *
+         * @return assignedDb（>0），未匹配或已禁用时返回 -1
+         */
+        @SuppressWarnings("unchecked")
+        private static int parseAssignedDb(String json, String env, String namespace, Logger log) {
+            try {
+                // 轻量手写解析，避免在 EnvironmentPostProcessor 阶段引入 Jackson 依赖
+                // JSON 数组：[{...},{...}]
+                String trimmed = json.trim();
+                if (!trimmed.startsWith("[")) {
+                    log.warn("EagerValue：准入记录格式非 JSON 数组，namespace={}", namespace);
+                    return -1;
+                }
+                // 按 "env" 字段逐段匹配，找到对应条目后提取 assignedDb
+                // 使用简单字符串解析，不依赖任何 JSON 库
+                String[] entries = splitJsonArray(trimmed);
+                for (String entry : entries) {
+                    String entryEnv = extractJsonString(entry, "env");
+                    if (!env.equalsIgnoreCase(entryEnv)) continue;
+
+                    String status = extractJsonString(entry, "status");
+                    if ("disabled".equalsIgnoreCase(status)) {
+                        log.warn("EagerValue：应用 '{}' 在环境 '{}' 的准入已被禁用", namespace, env);
+                        return -1;
+                    }
+
+                    String dbStr = extractJsonNumber(entry, "assignedDb");
+                    if (dbStr == null) {
+                        log.warn("EagerValue：准入记录中缺少 assignedDb 字段，namespace={}, env={}", namespace, env);
+                        return -1;
+                    }
+                    int db = Integer.parseInt(dbStr);
+                    if (db == 0) {
+                        log.warn("EagerValue：assignedDb=0（系统保留库），namespace={}, env={}", namespace, env);
+                        return -1;
+                    }
+                    return db;
+                }
+                log.warn("EagerValue：准入记录中未找到 env='{}' 的条目，namespace={}", env, namespace);
+            } catch (Exception e) {
+                log.warn("EagerValue：解析准入记录失败，namespace={}, 原因: {}", namespace, e.getMessage());
+            }
+            return -1;
+        }
+
+        /**
+         * 将 JSON 数组字符串拆分为各元素字符串（浅层拆分，不递归处理嵌套对象）。
+         */
+        private static String[] splitJsonArray(String json) {
+            java.util.List<String> parts = new java.util.ArrayList<>();
+            int depth = 0;
+            int start = -1;
+            for (int i = 0; i < json.length(); i++) {
+                char c = json.charAt(i);
+                if (c == '{') {
+                    if (depth == 0) start = i;
+                    depth++;
+                } else if (c == '}') {
+                    depth--;
+                    if (depth == 0 && start >= 0) {
+                        parts.add(json.substring(start, i + 1));
+                        start = -1;
+                    }
+                }
+            }
+            return parts.toArray(new String[0]);
+        }
+
+        /**
+         * 从 JSON 对象字符串中提取指定字段的字符串值（简单实现，不处理转义）。
+         */
+        private static String extractJsonString(String json, String field) {
+            String pattern = "\"" + field + "\"";
+            int idx = json.indexOf(pattern);
+            if (idx < 0) return null;
+            int colon = json.indexOf(':', idx + pattern.length());
+            if (colon < 0) return null;
+            int quote1 = json.indexOf('"', colon + 1);
+            if (quote1 < 0) return null;
+            int quote2 = json.indexOf('"', quote1 + 1);
+            if (quote2 < 0) return null;
+            return json.substring(quote1 + 1, quote2);
+        }
+
+        /**
+         * 从 JSON 对象字符串中提取指定字段的数字值（字符串形式返回）。
+         */
+        private static String extractJsonNumber(String json, String field) {
+            String pattern = "\"" + field + "\"";
+            int idx = json.indexOf(pattern);
+            if (idx < 0) return null;
+            int colon = json.indexOf(':', idx + pattern.length());
+            if (colon < 0) return null;
+            // 跳过空白
+            int start = colon + 1;
+            while (start < json.length() && Character.isWhitespace(json.charAt(start))) start++;
+            if (start >= json.length()) return null;
+            int end = start;
+            while (end < json.length() && (Character.isDigit(json.charAt(end)) || json.charAt(end) == '-')) end++;
+            if (end == start) return null;
+            return json.substring(start, end);
         }
     }
 }

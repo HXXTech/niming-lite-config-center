@@ -14,15 +14,46 @@ niming:
   lite:
     config:
       center:
+        # ── 单机/主从模式（默认）──────────────────────────────────────────────
         redis-host: 127.0.0.1
         redis-port: 6379
         redis-password: ""
-        redis-db: 5
+        # 连接模式：standalone（单机/主从，默认）或 sentinel（哨兵）
+        redis-mode: standalone
+        # ── 哨兵模式（redis-mode: sentinel 时生效）────────────────────────────
+        # redis-sentinel-master: mymaster
+        # redis-sentinel-nodes: 192.168.1.10:26379,192.168.1.11:26379,192.168.1.12:26379
+        # ─────────────────────────────────────────────────────────────────────
+        # scan-dbs 会自动合并 env-db-mapping 中的所有 DB，此处只需列出额外需要扫描的 DB（如 DB0）
+        scan-dbs: 0,1,2,3,4,5,6
         namespace: default
         env: prod
-        cluster-mode: false
         cek:
           current-version: 1
+        # 按 namespace 隔离的根密钥目录（推荐生产环境使用）。
+        # 设置后，manager 会为每个 namespace 在该目录下查找 {namespace}.key，
+        # 不存在时回退到 default.key，再回退到 JVM 参数 -Dconfig.root.key.path。
+        # 目录结构示例：
+        #   /secure/keys/default.key       # 通用回退密钥
+        #   /secure/keys/mail-box.key      # mail-box namespace 专属密钥
+        #   /secure/keys/order-service.key
+        # 为空时退化为全局单一根密钥模式（由 start.sh 的 ROOT_KEY_PATH 控制）。
+        root-key-dir: "/Users/hexiang03/Desktop/niming-lite-config-center/keys"
+        # 各环境对应的 Redis DB 编号列表（一对多）。
+        # 一个 env 可对应多个 DB，一个 DB 只能属于一个 env。
+        # 注册应用时从该 env 的可用 DB 列表中选择一个分配给应用。
+        # 管理端同时用此映射按 DB 编号反查 env（key 中无 env 段，只能靠 DB 反推）。
+        env-db-mapping:
+          prod:
+            - 1
+            - 2
+          staging:
+            - 3
+          test:
+            - 4
+            - 5
+          dev:
+            - 6
 
 logging:
   level:

@@ -1,7 +1,7 @@
 # 轻量级配置中心 · 技术设计文档
 
 **项目名称**：niming-lite-config-center  
-**版本**：1.0.2  
+**版本**：1.0.0  
 **根包名**：`study.niming.lite.config.center`
 
 ---
@@ -82,6 +82,10 @@
 | 审计日志 | `AuditLogger` | 配置变更审计，加密配置脱敏 |
 | 管理后台 | `ConfigController` | 管理 REST API，GET/POST 方法，读写 ConfigMeta |
 | 管理配置 | `ManagerProperties` | 管理后台属性，namespace/env 支持运行时修改 |
+| 跨 DB 适配 | `MultiDbCekStoreAdapter` | 按指定 DB 读写 CEK，解决跨 DB namespace 解密问题 |
+| 应用注册 | `AppRegistryService` | 向 Redis 写入注册记录，心跳更新，ShutdownHook 标记离线 |
+| DB→env 反查 | `ManagerProperties.resolveEnvByDb(int db)` | 单机模式下按 DB 编号反查 env，供管理端定位 root.key 文件 |
+| env-db 发布 | `EnvDbMappingPublisher` | 管理端启动后将 envDbMapping 写入 DB0（Key: `config-center:env-db-mapping`），供 `scan-dbs` 扫描时自动合并 DB 范围；客户端 Starter 不读取此 Key，而是直接从准入记录（`config-center:app:{namespace}`）中按 namespace+env 精确查找 `assignedDb` |
 
 ---
 
@@ -144,26 +148,25 @@ Spring 启动
 
 | 模式 | Key 格式 | 示例 |
 |------|---------|------|
-| 单机模式（默认） | `{namespace}:{key}` | `my-app:pay.timeout` |
-| Cluster 模式 | `{env}:{namespace}:{key}` | `prod:my-app:pay.timeout` |
+| 单机/主从/哨兵模式 | `{namespace}:{key}` | `my-app:pay.timeout` |
 | CEK 存储 | `{namespace}:cek:{version}` | `my-app:cek:1` |
 
 ### 3.3 多环境隔离
 
-**单机模式**：通过 `env-db-mapping` 将不同环境映射到不同 Redis DB：
+**准入记录匹配**：业务系统只需配置 `namespace`（默认取 `spring.application.name`）和 `env`，无需配置 `redis-db`。Starter 启动时先连 DB0，从 `config-center:app:{namespace}` 准入记录中按 namespace+env 精确匹配 `assignedDb`，找不到则直接快速失败，防止连错 DB（详见 9.10 节）。
 
 ```yaml
+# 业务系统最小配置，无需 redis-db
 niming:
   lite:
     config:
       center:
-        env-db-mapping:
-          prod: 0
-          staging: 1
-          test: 2
+        env: prod   # Starter 据此从 DB0 准入记录中查找 assignedDb
 ```
 
-**Cluster 模式**：`cluster-mode=true` 时，Key 格式自动切换为 `env:namespace:key`，强制使用 DB 0。
+**Key 无 env 段**：Redis key 格式为 `{namespace}:{key}`，不含 env 信息。管理端在展示或解密某个 DB 下的配置时，需要通过 `env-db-mapping` 反查（DB → env），才能正确拼接 `{namespace}-{env}-root.key` 文件名。这一反查逻辑由 `ManagerProperties.resolveEnvByDb(int db)` 实现（见 9.9 节）。
+
+**连接模式**：通过 `redis-mode` 配置项选择连接模式，支持 `standalone`（单机/主从，默认）和 `sentinel`（哨兵）两种模式，不支持 Cluster 模式。哨兵模式下需额外配置 `sentinel-master` 和 `sentinel-nodes`（详见 9.11 节）。
 
 ---
 
@@ -247,13 +250,15 @@ v1:{Base64(IV)}:{Base64(CipherText)}
 
 ### 5.3 CEK 管理
 
-CEK 在 Redis 中的存储格式：Key = `{namespace}:cek:{version}`，Value = RootKey 加密后的 CEK 密文。
+CEK 在 Redis 中的存储格式：Key = `{namespace}:cek:{version}`，Value = RootKey 加密后的 CEK 密文。CEK 存储在该 namespace 对应的业务 DB（`assignedDb`）中，与业务配置同库，客户端只读取自己 namespace 的 CEK，不同 namespace 的 CEK 相互隔离。
 
 **内存缓存**：CEK 解密后缓存在 `ConcurrentHashMap<Integer, byte[]>` 中，避免每次解密都访问 Redis。
 
 **根密钥短时缓存**：RootKey 从文件加载后缓存 5 分钟，平衡安全性与 I/O 性能，使用 `ReentrantLock` 双重检查防止并发重复加载。
 
 **版本兼容**：`decryptWithFallback()` 优先使用当前版本 CEK，失败时依次尝试 `currentVersion-1`、`currentVersion-2`，保证 CEK 轮换过渡期内正常解密。
+
+**跨 DB CEK 读取（MultiDbCekStoreAdapter）**：不同 namespace 的 CEK 存储在各自业务 DB 中（如 `mail-box:cek:1` 存储在 DB5，即 `mail-box` 应用的 `assignedDb`）。CEK Key 格式为 `{namespace}:cek:{version}`，客户端只读取自己 namespace 对应 DB 中的 CEK，不会跨 namespace 读取。`MultiDbCekStoreAdapter` 封装 `MultiDbRedisManager`，在读写 CEK 时自动切换到指定 DB，解决固定在 DB0 读取导致跨 DB namespace 解密失败的问题。`ConfigController.getCekManagerForNamespace(int db, String namespace, String env)` 按 `db:namespace:env` 三元组缓存 CekManager，避免重复构建；env 由 `resolveEnvByDb(db)` 反查得到，用于定位 `{namespace}-{env}-root.key` 文件（见 9.9 节）。
 
 ### 5.4 密钥安全规范
 
@@ -284,7 +289,7 @@ CekRotateTool 执行
 
 ### 6.1 设计动机
 
-早期版本 Redis Value 存储裸字符串，缺乏类型信息、说明、版本追踪等元数据，导致：管理后台无法展示类型、无法做类型校验、无法追踪变更历史。1.4.0 版本将 Value 升级为结构化 JSON，携带完整元数据。
+Redis Value 以结构化 JSON 格式存储，携带类型信息、说明、版本追踪等完整元数据，使管理后台能够展示类型、进行类型校验并追踪变更历史。
 
 ### 6.2 ConfigMeta 数据结构
 
@@ -420,19 +425,39 @@ ManagerApplication（端口 8081）
     │
     ├─ ConfigController（REST API）
     │       ├─ 上下文管理：GET/POST /api/context
-    │       ├─ 配置列表：GET /api/configs（SCAN 游标迭代）
-    │       ├─ 配置 CRUD：GET /api/configs/{key:.+}, POST /api/configs/save|/api/configs/encrypt
-    │       ├─ 删除/解密：POST /api/configs/{key:.+}/delete|decrypt
-    │       ├─ 密文查看：GET /api/configs/{key:.+}/ciphertext
+    │       ├─ 配置列表：GET /api/configs?db=&namespace=&env=（精准 SCAN）
+    │       ├─ 配置 CRUD：GET /api/configs/{db}/{key:.+}, POST /api/configs/save
+    │       ├─ 删除/解密：POST /api/configs/{key:.+}/delete, POST /api/configs/decrypt
+    │       ├─ 批量复制：POST /api/configs/copy
     │       ├─ 加密工具：POST /api/encrypt
     │       ├─ CEK 管理：GET /api/cek/version, POST /api/cek/init
+        ├─ 导航树：GET /api/nav（跨 DB 聚合，含在线状态；scan-dbs 自动合并 envDbMapping 中的 DB 范围）
+    │       ├─ 注册列表：GET /api/registry（含实例在线状态）
     │       └─ 健康检查：GET /api/health
     │
     ├─ ManagerProperties（@ConfigurationProperties prefix="niming.lite.config.center"）
     │       ├─ namespace（运行时可修改）
     │       ├─ env（运行时可修改）
-    │       ├─ redisHost / redisPort / redisPassword / redisDb
-    │       └─ clusterMode
+    │       ├─ redisHost / redisPort / redisPassword
+    │       ├─ redisMode（standalone/sentinel，默认 standalone）
+    │       ├─ sentinelMaster / sentinelNodes（哨兵模式专用）
+    │       ├─ rootKeyDir（密钥目录，按 {namespace}-{env}-root.key 命名规则存放）
+    │       ├─ envDbMapping（Map<String,List<Integer>>，env→DB 列表映射，默认 prod→[1,2]/staging→[3]/test→[4,5]/dev→[6]）
+    │       └─ resolveEnvByDb(int db)（遍历 envDbMapping 反查 env，找不到返回全局 env 兜底）
+    │
+    ├─ EnvDbMappingPublisher（ApplicationReadyEvent 监听器）
+    │       └─ 管理端启动完成后，将 envDbMapping 写入 DB0（Key: config-center:env-db-mapping）
+    │           此 Key 供 /api/nav 的 scan-dbs 逻辑自动合并 DB 扫描范围使用；
+    │           客户端 Starter 不读取此 Key，而是直接从准入记录（config-center:app:{namespace}）
+    │           中按 namespace+env 精确查找 assignedDb（见 9.10 节）
+    │
+    ├─ MultiDbRedisManager（跨 DB 操作）
+    │       ├─ 按 DB 缓存 StringRedisTemplate
+    │       ├─ scanEachDb（跨所有 DB 扫描）
+    │       └─ getFromDb / setToDb（指定 DB 读写）
+    │
+    ├─ MultiDbCekStoreAdapter（跨 DB CEK 读写）
+    │       └─ 封装 MultiDbRedisManager，按指定 DB 读写 CEK
     │
     └─ 静态资源 index.html（单页管理 UI）
 ```
@@ -444,9 +469,6 @@ ManagerApplication（端口 8081）
 ```java
 // 切换后 buildRedisKey 立即使用新值
 public String buildRedisKey(String key) {
-    if (clusterMode) {
-        return env + ":" + namespace + ":" + key;
-    }
     return namespace + ":" + key;
 }
 ```
@@ -480,26 +502,123 @@ public String buildRedisKey(String key) {
 
 ### 9.4 密文查看明文
 
-`POST /api/configs/{key:.+}/decrypt` 接口流程：
+`POST /api/configs/decrypt` 接口流程：
 
 ```
-接收 key
+接收 {db, key}
     │
-    ├─ 从 Redis 读取 ConfigMeta，取 meta.getValue()
+    ├─ 从指定 DB 读取 ConfigMeta，取 meta.getValue()
     ├─ 校验 value 是否为密文（AesSecureTool.isCipherText()）
-    ├─ 获取当前 CEK（cekManager.getCurrentCek()）
-    ├─ AesSecureTool.decrypt(cipherText, cek)
-    ├─ 在 finally 块中清零 cek byte[]
+    ├─ 解析 namespace（从 key 前缀提取）
+    ├─ getCekManagerForNamespace(db, namespace)（按 db:namespace 缓存）
+    ├─ cekManager.decryptWithFallback(cipherText)（自动尝试当前版本及前两个旧版本 CEK）
     └─ 返回 {key, plainText, cekVersion}
 ```
 
 明文仅在响应中返回，不写入 Redis，不记录到日志。
 
-### 9.5 密文原文查看（ciphertext）
+### 9.5 应用注册设计（AppRegistryService）
 
-`GET /api/configs/{key:.+}/ciphertext` 接口：返回 Redis 中存储的密文原文（不解密），供前端展示密文使用。
+`AppRegistryService` 位于 core 模块，随 Starter 自动装配。
 
-### 9.6 HTTP 方法约束
+**注册记录格式**：
+
+```
+Key:   config-center:registry:{env}:{namespace}:{appName}:{instanceId}
+Value: {
+  "appName": "my-app",
+  "instanceId": "abc123",
+  "ip": "10.0.0.1",
+  "env": "prod",
+  "namespace": "my-app",
+  "online": true,
+  "lastHeartbeat": 1714000000000,
+  "startTime": "2026-04-30T10:00:00Z"
+}
+```
+
+**生命周期**：
+
+```
+服务启动
+    │
+    ├─ 写入注册记录（online=true，不设置 TTL）
+    ├─ 启动心跳线程（每 30 秒更新 lastHeartbeat，不设置 TTL）
+    ├─ 注册 JVM ShutdownHook
+    │
+服务正常下线（ShutdownHook 触发）
+    │
+    └─ 将 online 置为 false，记录保留不删除
+    │
+服务异常宕机
+    │
+    └─ 记录永久保留，管理后台根据心跳超时判断离线
+```
+
+**在线判断规则**（管理后台 `/api/nav` 与 `/api/registry` 统一使用）：
+
+```
+online == true  且  (now - lastHeartbeat) ≤ 90_000ms
+    → 实例在线
+否则
+    → 实例离线（记录保留）
+```
+
+`/api/nav` 中，一个 namespace 下只要有一个实例在线，整个 entry 就标记为在线。
+
+### 9.6 配置批量复制流程（copy 接口）
+
+`POST /api/configs/copy` 接口接收以下请求体：
+
+```json
+{
+  "keys": ["pay.timeout", "pay.secret.key"],
+  "sourceDb": 0,
+  "targetDb": 1,
+  "targetNamespace": "my-app-staging",
+  "targetEnv": "staging",
+  "conflict": "skip"   // 或 "overwrite"
+}
+```
+
+执行流程：
+
+```
+接收请求
+    │
+    ├─ 逐条遍历 keys
+    │       │
+    │       ├─ 从 sourceDb 读取源 ConfigMeta（源 key = sourceNamespace:key）
+    │       │       失败 → 记入 failed 列表，继续下一条
+    │       │
+    │       ├─ 构建目标 key：targetNamespace:key（替换前缀）
+    │       │
+    │       ├─ 检查目标 key 是否已存在（从 targetDb 读取）
+    │       │       已存在 + conflict="skip"  → 记入 skipped 列表
+    │       │       已存在 + conflict="overwrite" → 取旧 version，新 ConfigMeta.version = oldVersion + 1
+    │       │       不存在 → version = 1
+    │       │
+    │       └─ 将新 ConfigMeta 写入 targetDb，记入 copied 列表
+    │
+    └─ 返回 { "copied": [...], "skipped": [...], "failed": [...] }
+```
+
+返回示例：
+
+```json
+{
+  "success": true,
+  "data": {
+    "copied": ["pay.timeout"],
+    "skipped": [],
+    "failed": []
+  }
+}
+```
+
+跨 DB 复制通过 `MultiDbRedisManager.getFromDb(sourceDb, key)` 和 `MultiDbRedisManager.setToDb(targetDb, key, value)` 实现，无需额外配置。
+
+### 9.7 HTTP 方法约束
 
 管理后台所有接口仅使用 GET 和 POST，不使用 PUT、DELETE、PATCH 等方法，以兼容更多网络代理和防火墙策略。save/encrypt 接口的 key 通过请求体传递，避免含点号的 key（如 `alipay.mp.secret`）被 Spring MVC 识别为文件扩展名而截断。
 
@@ -513,23 +632,135 @@ public String buildRedisKey(String key) {
 | 加密保存 | `/api/configs/encrypt`（key 在请求体） | POST |
 | 解密查看 | `/api/configs/{key:.+}/decrypt` | POST |
 | 密文原文 | `/api/configs/{key:.+}/ciphertext` | GET |
+| 批量复制 | `/api/configs/copy`（keys/sourceDb/targetDb/targetNamespace/targetEnv/conflict 在请求体） | POST |
 
-### 9.7 管理后台启动脚本（start.sh）
+### 9.8 管理后台启动脚本（start.sh）
 
 为固化启动参数，manager 模块提供 `start.sh` 脚本，关键参数包括：
 
 ```bash
 java \
-  -Dconfig.root.key.path=${ROOT_KEY_PATH:-$HOME/.niming-lite-config-center/root.key} \
   -jar niming-lite-config-center-manager-*.jar \
   --server.port=8081 \
   --niming.lite.config.center.redis-host=127.0.0.1 \
   --niming.lite.config.center.redis-port=6379 \
-  --niming.lite.config.center.redis-db=3 \
-  --niming.lite.config.center.namespace=my-app
+  --niming.lite.config.center.namespace=default \
+  --niming.lite.config.center.env=prod \
+  --niming.lite.config.center.root-key-dir=/secure/keys
 ```
 
-`-Dconfig.root.key.path` 必须在 `-jar` 之前作为 JVM 参数传入，否则 security 模块无法读取根密钥文件，加密/解密接口将返回 400。
+管理端使用 `root-key-dir` 指定密钥目录，目录下按 `{namespace}-{env}-root.key` 命名规则存放各应用的密钥文件，env 由 `resolveEnvByDb` 从 `env-db-mapping` 反查得到。
+
+### 9.9 单机模式 DB→env 反查机制（resolveEnvByDb）
+
+**问题背景**：单机模式下 Redis key 格式为 `{namespace}:{key}`，不含 env 信息。管理端在解密某个 DB 下的配置时，需要知道该 DB 对应的 env，才能正确拼接 `{namespace}-{env}-root.key` 文件名。
+
+**根本原因**：以 DB5 中的 `mail-box` 应用为例，其准入记录中 `env=test`，对应 DB5。若管理端直接使用全局 env（如 `prod`），会尝试加载 `mail-box-prod-root.key`，而实际文件为 `mail-box-test-root.key`，导致解密失败。
+
+**解决方案**：在 `ManagerProperties` 中新增 `resolveEnvByDb(int db)` 方法，遍历 `envDbMapping`（Map<String, List<Integer>>）反查 env：
+
+```java
+public String resolveEnvByDb(int db) {
+    return envDbMapping.entrySet().stream()
+        .filter(e -> e.getValue().contains(db))
+        .map(Map.Entry::getKey)
+        .findFirst()
+        .orElse(this.env);  // 找不到时返回全局 env 兜底
+}
+```
+
+`ConfigController.getCekManagerForNamespace(int db, String namespace, String env)` 签名中的 `env` 参数即由此方法提供，按 `db:namespace:env` 三元组缓存 CekManager，确保不同 DB 下同名 namespace 的 CekManager 不会互相覆盖。
+
+**配置要求**：管理端 `application.yml` 中的 `env-db-mapping` 必须覆盖所有实际使用的 DB，包括非默认 DB（如 `dev: 5`）。缺少映射时 `resolveEnvByDb` 返回全局 env 兜底，可能导致 root.key 文件定位错误。
+
+```yaml
+niming:
+  lite:
+    config:
+      center:
+        env-db-mapping:
+          prod:
+            - 1
+            - 2
+          staging:
+            - 3
+          test:
+            - 4
+            - 5
+          dev:
+            - 6
+```
+
+> **注意**：`env-db-mapping` 仅供管理端内部使用（注册应用时分配 DB、解密时反查 env）。客户端 Starter 不读取此配置，而是直接从 DB0 的准入记录（`config-center:app:{namespace}`）中按 namespace+env 精确查找 `assignedDb`，无需在业务系统中配置 `env-db-mapping`。
+
+### 9.10 客户端 DB 自动发现机制
+
+**设计目标**：业务系统只需配置 `namespace`+`env`，无需配置 `redis-db`，DB 分配对业务开发者完全透明。
+
+**核心流程**：
+
+```
+管理端注册应用
+    │
+    └─ AppAdminService.doRegisterApp(namespace, env, assignedDb, rootKeyFile)
+            └─ 将 env 条目写入 DB0
+               Key: config-center:app:{namespace}
+               Value: [{"env":"prod","assignedDb":1,"status":"active",...}, ...]
+
+业务系统启动
+    │
+    ├─ configCenterSystemRedisConnectionFactory（固定连接 DB0）
+    │
+    ├─ configCenterRedisConnectionFactory（依赖 systemFactory）
+    │       │
+    │       └─ resolveDbFromSystemRedis(systemFactory)
+    │               ├─ 从 DB0 读取 config-center:app:{namespace}
+    │               ├─ 解析 JSON 数组，按 namespace+env 精确匹配
+    │               ├─ 校验 status 不为 disabled
+    │               └─ 校验 assignedDb 不为 0（系统保留库）
+    │
+    └─ 用匹配到的 assignedDb 建立业务连接，后续所有操作在此 DB 上进行
+```
+
+**Bean 初始化顺序**：`configCenterSystemRedisConnectionFactory` 通过方法参数注入到 `configCenterRedisConnectionFactory`，Spring 自动保证系统连接工厂先于业务连接工厂初始化，无需额外的 `@DependsOn` 注解。
+
+**失败策略**：以下情况均拒绝启动并给出明确错误信息：
+- DB0 连接失败（Redis 不可达）
+- DB0 中不存在 `config-center:app:{namespace}` Key（应用尚未注册）
+- 准入记录中找不到当前 `env` 的条目（该 env 尚未注册）
+- 匹配到的条目 `status` 为 `disabled`（准入已被禁用）
+- `assignedDb` 为 0（系统保留库，业务应用不得使用）
+
+**DB0 中的 Key 规范**：
+
+| Key | 写入方 | 读取方 | 说明 |
+|-----|--------|--------|------|
+| `config-center:app:{namespace}` | 管理端（AppAdminService） | 客户端 Starter | 应用准入记录，JSON 数组格式 |
+| `config-center:registry:*` | 客户端（AppRegistryService） | 管理端 | 应用注册/心跳记录 |
+
+### 9.11 哨兵（Sentinel）连接模式
+
+**适用场景**：生产环境使用 Redis 哨兵集群（Sentinel）时，通过哨兵自动发现主节点，实现主从切换对业务透明。
+
+**配置方式**：
+
+```yaml
+niming:
+  lite:
+    config:
+      center:
+        redis-mode: sentinel          # 切换为哨兵模式
+        sentinel-master: mymaster     # 哨兵监控的主节点名称
+        sentinel-nodes:               # 哨兵节点列表（host:port）
+          - 192.168.1.10:26379
+          - 192.168.1.11:26379
+          - 192.168.1.12:26379
+        redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}  # 主从节点密码
+```
+
+**连接工厂构建**：`redis-mode=sentinel` 时，`ConfigCenterAutoConfiguration` 使用 `RedisSentinelConfiguration` 替代 `RedisStandaloneConfiguration` 构建 Lettuce 连接工厂，`redis-host`/`redis-port` 在此模式下不生效。
+
+**DB 隔离**：哨兵模式下 DB 隔离策略与单机模式完全一致，仍通过 DB0 准入记录自动发现 `assignedDb`，`env-db-mapping` 配置语义不变。
 
 ---
 

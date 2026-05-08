@@ -7,7 +7,7 @@
 
     <groupId>study.niming</groupId>
     <artifactId>niming-lite-config-center-parent</artifactId>
-    <version>1.0.2</version>
+    <version>1.0.0</version>
     <packaging>pom</packaging>
 
     <name>niming-lite-config-center-parent</name>

@@ -2,13 +2,16 @@ package study.niming.lite.config.center.autoconfigure;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-import java.util.HashMap;
-import java.util.Map;
-
 /**
  * 配置中心属性配置类。
  * <p>
  * 对应 application.yml 中 {@code niming.lite.config.center} 前缀的配置项。
+ * <p>
+ * <b>DB 解析机制（方案 B）</b>：
+ * 业务系统只需声明自己的 {@link #env}，无需配置 env-db-mapping。
+ * Starter 启动时先连 Redis DB0（系统保留库），读取管理端写入的
+ * {@code config-center:env-db-mapping} Key，查询当前 env 对应的 DB 编号，
+ * 再建立业务 DB 连接。DB 分配由管理端集中维护，对业务开发者完全透明。
  */
 @ConfigurationProperties(prefix = "niming.lite.config.center")
 public class ConfigCenterProperties {
@@ -24,25 +27,52 @@ public class ConfigCenterProperties {
      * 可被 heap dump 读取。{@link #wipePassword()} 会将数组内容清零。
      */
     private char[] redisPassword;
-    private int redisDb = 0;
+
+    /**
+     * Redis 连接模式：{@code standalone}（默认，含主从）或 {@code sentinel}。
+     * <ul>
+     *   <li>{@code standalone} — 直连单节点或主从架构的主节点，通过 redis-host/redis-port 指定</li>
+     *   <li>{@code sentinel}   — 通过 Sentinel 自动发现主节点，需配置 redis-sentinel-master 和 redis-sentinel-nodes</li>
+     * </ul>
+     */
+    private String redisMode = "standalone";
+
+    /** Sentinel 模式下的主节点名称（对应 sentinel.conf 中的 sentinel monitor 名称） */
+    private String redisSentinelMaster = "mymaster";
+
+    /**
+     * Sentinel 节点列表，逗号分隔，格式为 {@code host:port}。
+     * 示例：{@code 127.0.0.1:26379,127.0.0.1:26380,127.0.0.1:26381}
+     */
+    private String redisSentinelNodes = "";
+
+    // ── 系统保留库 ───────────────────────────────────────────
+
+    /**
+     * 系统保留 DB 编号（固定为 0，不可修改）。
+     * <p>
+     * DB0 专属于配置中心系统自身使用，存放：
+     * <ul>
+     *   <li>应用注册记录：{@code config-center:registry:*}</li>
+     *   <li>应用准入记录：{@code config-center:app:*}</li>
+     *   <li>env-db 映射表：{@code config-center:env-db-mapping}（由管理端写入）</li>
+     * </ul>
+     * 业务应用的 DB 不得使用此编号。
+     */
+    public static final int SYSTEM_DB = 0;
+
+    /**
+     * DB0 中存储 env-db-mapping 的 Key，与管理端 {@code EnvDbMappingPublisher} 保持一致。
+     */
+    public static final String ENV_DB_MAPPING_KEY = "config-center:env-db-mapping";
 
     // ── 隔离策略 ────────────────────────────────────────────
 
-    /** 是否为 Redis Cluster 模式，true 时 Key 格式切换为 env:namespace:key */
-    private boolean clusterMode = false;
-
-    /** 当前环境标识，cluster-mode=true 时作为 Key 第一段 */
+    /** 当前环境标识，用于从 DB0 查询对应 DB 编号 */
     private String env = "prod";
 
     /** 服务命名空间，默认取 spring.application.name */
     private String namespace;
-
-    /** 非 cluster 模式下各环境对应的 Redis DB 编号 */
-    private Map<String, Integer> envDbMapping = new HashMap<String, Integer>() {{
-        put("prod", 0);
-        put("staging", 1);
-        put("test", 2);
-    }};
 
     // ── 加载策略 ────────────────────────────────────────────
 
@@ -66,9 +96,27 @@ public class ConfigCenterProperties {
     /**
      * {@link study.niming.lite.config.center.annotation.EagerValue} 优先加载超时（ms）。
      * 在 EnvironmentPostProcessor 阶段同步拉取配置时的 Redis 连接超时。
-     * 超时后降级到本地缓存；若本地缓存也无値且无默认则启动失败。
+     * 超时后降级到本地缓存；若本地缓存也无值且无默认则启动失败。
      */
     private int eagerTimeoutMs = 5000;
+
+    // ── 应用注册 ────────────────────────────────────────────
+
+    private Registry registry = new Registry();
+
+    public static class Registry {
+        /**
+         * 是否启用应用自动注册，默认开启。
+         * 设为 false 时 AppRegistryService Bean 不会被创建，管理后台将看不到该实例。
+         */
+        private boolean enabled = true;
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+    }
+
+    public Registry getRegistry() { return registry; }
+    public void setRegistry(Registry registry) { this.registry = registry; }
 
     // ── CEK 版本 ────────────────────────────────────────────
 
@@ -78,13 +126,8 @@ public class ConfigCenterProperties {
         /** 当前 CEK 版本号，轮换时更新 */
         private int currentVersion = 1;
 
-        public int getCurrentVersion() {
-            return currentVersion;
-        }
-
-        public void setCurrentVersion(int currentVersion) {
-            this.currentVersion = currentVersion;
-        }
+        public int getCurrentVersion() { return currentVersion; }
+        public void setCurrentVersion(int currentVersion) { this.currentVersion = currentVersion; }
     }
 
     // ── toString 脱敏 ────────────────────────────────────────
@@ -94,9 +137,8 @@ public class ConfigCenterProperties {
         return "ConfigCenterProperties{"
                 + "redisHost='" + redisHost + '\''
                 + ", redisPort=" + redisPort
-                + ", redisPassword='***'"   // 脱敏，不输出实际值
-                + ", redisDb=" + redisDb
-                + ", clusterMode=" + clusterMode
+                + ", redisPassword='***'"
+                + ", redisMode='" + redisMode + '\''
                 + ", env='" + env + '\''
                 + ", namespace='" + namespace + '\''
                 + ", loadOrder='" + loadOrder + '\''
@@ -150,20 +192,20 @@ public class ConfigCenterProperties {
         }
     }
 
-    public int getRedisDb() { return redisDb; }
-    public void setRedisDb(int redisDb) { this.redisDb = redisDb; }
+    public String getRedisMode() { return redisMode; }
+    public void setRedisMode(String redisMode) { this.redisMode = redisMode; }
 
-    public boolean isClusterMode() { return clusterMode; }
-    public void setClusterMode(boolean clusterMode) { this.clusterMode = clusterMode; }
+    public String getRedisSentinelMaster() { return redisSentinelMaster; }
+    public void setRedisSentinelMaster(String redisSentinelMaster) { this.redisSentinelMaster = redisSentinelMaster; }
+
+    public String getRedisSentinelNodes() { return redisSentinelNodes; }
+    public void setRedisSentinelNodes(String redisSentinelNodes) { this.redisSentinelNodes = redisSentinelNodes; }
 
     public String getEnv() { return env; }
     public void setEnv(String env) { this.env = env; }
 
     public String getNamespace() { return namespace; }
     public void setNamespace(String namespace) { this.namespace = namespace; }
-
-    public Map<String, Integer> getEnvDbMapping() { return envDbMapping; }
-    public void setEnvDbMapping(Map<String, Integer> envDbMapping) { this.envDbMapping = envDbMapping; }
 
     public String getLoadOrder() { return loadOrder; }
     public void setLoadOrder(String loadOrder) { this.loadOrder = loadOrder; }
@@ -183,19 +225,8 @@ public class ConfigCenterProperties {
     public Cek getCek() { return cek; }
     public void setCek(Cek cek) { this.cek = cek; }
 
-    /** 根据当前 env 解析应使用的 Redis DB 编号 */
-    public int resolveRedisDb() {
-        if (clusterMode) {
-            return 0; // Cluster 模式强制 DB 0
-        }
-        return envDbMapping.getOrDefault(env, redisDb);
-    }
-
-    /** 构建完整的 Redis Key（自动适配单机/Cluster 模式） */
+    /** 构建完整的 Redis Key，格式固定为 {@code namespace:key} */
     public String buildRedisKey(String key) {
-        if (clusterMode) {
-            return env + ":" + namespace + ":" + key;
-        }
         return namespace + ":" + key;
     }
 }

@@ -18,6 +18,15 @@ import java.util.concurrent.locks.ReentrantLock;
  * 具体存储后端由 {@link CekStore} 接口抽象，默认实现为 Redis。
  * <p>
  * 轮换策略：过渡期内同时支持新旧版本 CEK 解密，保证滚动发布期间各实例均可正常工作。
+ * <p>
+ * <b>根密钥隔离</b>：支持两种根密钥加载模式：
+ * <ul>
+ *   <li>全局单一模式（默认）：通过 {@link RootKeyLoader#load()} 加载，
+ *       由 JVM 参数 {@code -Dconfig.root.key.path=} 控制。</li>
+ *   <li>按 namespace 隔离模式：构造时传入 {@code rootKeyPath}（精确路径）或
+ *       {@code keyDir}（目录，按 {@code {dir}/{namespace}.key} 查找），
+ *       不同 namespace 的 CekManager 使用各自独立的 root.key 加解密 CEK。</li>
+ * </ul>
  */
 public class CekManager {
 
@@ -33,6 +42,15 @@ public class CekManager {
     private final String namespace;
     private volatile int currentVersion;
 
+    /**
+     * 根密钥加载策略：
+     * <ul>
+     *   <li>非 null → 使用该精确路径加载（按 namespace 隔离模式）</li>
+     *   <li>null   → 使用 {@link RootKeyLoader#load()} 全局单一模式</li>
+     * </ul>
+     */
+    private final String rootKeyPath;
+
     /** CEK 内存缓存，避免每次解密都访问存储后端 */
     private final ConcurrentHashMap<Integer, byte[]> cekCache = new ConcurrentHashMap<>();
 
@@ -43,10 +61,37 @@ public class CekManager {
     /** 根密钥缓存读写锁 */
     private final ReentrantLock rootKeyLock = new ReentrantLock();
 
+    /**
+     * 构造 CekManager（全局单一根密钥模式）。
+     * <p>
+     * 根密钥通过 {@link RootKeyLoader#load()} 加载，
+     * 由 JVM 参数 {@code -Dconfig.root.key.path=} 控制。
+     *
+     * @param cekStore       CEK 存储后端
+     * @param namespace      namespace 名称
+     * @param currentVersion 当前 CEK 版本号
+     */
     public CekManager(CekStore cekStore, String namespace, int currentVersion) {
+        this(cekStore, namespace, currentVersion, null);
+    }
+
+    /**
+     * 构造 CekManager（按 namespace 隔离根密钥模式）。
+     * <p>
+     * 当 {@code rootKeyPath} 非 null 时，该 CekManager 实例使用指定路径的 root.key，
+     * 与其他 namespace 的 CekManager 完全隔离，互不影响。
+     *
+     * @param cekStore       CEK 存储后端
+     * @param namespace      namespace 名称
+     * @param currentVersion 当前 CEK 版本号
+     * @param rootKeyPath    该 namespace 专属的根密钥文件路径；
+     *                       为 null 时退化为全局单一根密钥模式
+     */
+    public CekManager(CekStore cekStore, String namespace, int currentVersion, String rootKeyPath) {
         this.cekStore = cekStore;
         this.namespace = namespace;
         this.currentVersion = currentVersion;
+        this.rootKeyPath = rootKeyPath;
     }
 
     /**
@@ -214,6 +259,9 @@ public class CekManager {
     /**
      * 加载根密钥，优先从短时缓存获取，缓存过期后重新从文件加载。
      * <p>
+     * 若构造时传入了 {@code rootKeyPath}，则从该路径加载（namespace 隔离模式）；
+     * 否则调用 {@link RootKeyLoader#load()} 使用全局单一根密钥。
+     * <p>
      * 缓存有效期 {@value #ROOT_KEY_CACHE_TTL_MS} ms，平衡安全性与 I/O 性能。
      * 调用方不需要手动清零返回值（由缓存统一管理生命周期）。
      *
@@ -240,12 +288,17 @@ public class CekManager {
                 Arrays.fill(cachedRootKey, (byte) 0);
             }
 
-            byte[] freshKey = RootKeyLoader.load();
+            // 按 rootKeyPath 决定加载策略
+            byte[] freshKey = (rootKeyPath != null && !rootKeyPath.isEmpty())
+                    ? RootKeyLoader.loadFromPath(rootKeyPath)
+                    : RootKeyLoader.load();
+
             cachedRootKey = Arrays.copyOf(freshKey, freshKey.length);
             // 加载完成后立即清零临时变量
             Arrays.fill(freshKey, (byte) 0);
             rootKeyCacheExpireAt = System.currentTimeMillis() + ROOT_KEY_CACHE_TTL_MS;
-            log.debug("根密钥缓存已刷新，有效期至 {}", rootKeyCacheExpireAt);
+            log.debug("根密钥缓存已刷新，namespace={}, path={}, 有效期至 {}",
+                    namespace, rootKeyPath != null ? rootKeyPath : "(global)", rootKeyCacheExpireAt);
             return Arrays.copyOf(cachedRootKey, cachedRootKey.length);
         } finally {
             rootKeyLock.unlock();
@@ -263,7 +316,7 @@ public class CekManager {
                 cachedRootKey = null;
             }
             rootKeyCacheExpireAt = 0L;
-            log.info("根密钥内存缓存已清除");
+            log.info("根密钥内存缓存已清除，namespace={}", namespace);
         } finally {
             rootKeyLock.unlock();
         }

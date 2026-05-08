@@ -1,7 +1,7 @@
 # 轻量级配置中心 · 用户使用指南
 
 **项目名称**：niming-lite-config-center  
-**版本**：1.0.2  
+**版本**：1.0.0  
 **Maven 坐标**：
 
 ```xml
@@ -9,14 +9,14 @@
 <dependency>
     <groupId>study.niming</groupId>
     <artifactId>niming-lite-config-center-core</artifactId>
-    <version>1.0.2</version>
+    <version>1.0.0</version>
 </dependency>
 
 <!-- 安全模块（core 已自动依赖，无需单独引入） -->
 <dependency>
     <groupId>study.niming</groupId>
     <artifactId>niming-lite-config-center-security</artifactId>
-    <version>1.0.2</version>
+    <version>1.0.0</version>
 </dependency>
 ```
 
@@ -32,11 +32,11 @@
 <dependency>
     <groupId>study.niming</groupId>
     <artifactId>niming-lite-config-center-core</artifactId>
-    <version>1.0.2</version>
+    <version>1.0.0</version>
 </dependency>
 ```
 
-### 1.2 最小配置
+### 1.2 最小配置（单机/主从模式）
 
 在 `application.yml` 中添加：
 
@@ -53,9 +53,31 @@ niming:
         redis-port: 6379
         # Redis 密码通过环境变量注入，禁止明文写入配置文件
         # redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}
+        env: prod           # 当前环境标识（如 prod/staging/test/dev），必填
 ```
 
-> **注意**：`niming.lite.config.center.namespace` 默认取 `spring.application.name`，也可显式配置 `niming.lite.config.center.namespace: my-app`。namespace 为空时启动直接失败。
+> **注意**：客户端只需配置 `namespace`（默认取 `spring.application.name`）和 `env`，**无需配置 `redis-db`**。Starter 启动时自动从 DB0 的准入记录（`config-center:app:{namespace}`）中按 namespace+env 查找 `assignedDb`，找不到则直接快速失败，防止连错 DB。namespace 或 env 为空时启动直接失败。
+
+### 1.2.1 哨兵（Sentinel）模式配置
+
+生产环境使用 Redis 哨兵集群时，将 `redis-mode` 设置为 `sentinel` 并配置哨兵节点：
+
+```yaml
+niming:
+  lite:
+    config:
+      center:
+        redis-mode: sentinel          # 切换为哨兵模式
+        sentinel-master: mymaster     # 哨兵监控的主节点名称
+        sentinel-nodes:               # 哨兵节点列表（host:port）
+          - 192.168.1.10:26379
+          - 192.168.1.11:26379
+          - 192.168.1.12:26379
+        redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}
+        env: prod
+```
+
+> **注意**：哨兵模式下 `redis-host`/`redis-port` 不生效，主节点地址由哨兵自动发现。DB 隔离策略与单机模式完全一致，仍通过 DB0 准入记录自动发现 `assignedDb`。
 
 ### 1.3 写入配置到 Redis
 
@@ -336,7 +358,7 @@ public class PayService {
 ### 5.1 第一步：生成根密钥
 
 ```bash
-java -cp niming-lite-config-center-security-1.0.2.jar \
+java -cp niming-lite-config-center-security-1.0.0.jar \
   study.niming.lite.config.center.security.tool.RootKeyGenTool \
   --output /secure/root.key
 ```
@@ -373,7 +395,7 @@ java -Dconfig.root.key.path=/secure/root.key -jar your-app.jar
 # 明文通过环境变量传入，不在命令行中直接传值
 export CONFIG_PLAIN_VALUE="your-secret-value"
 
-java -cp niming-lite-config-center-security-1.0.2.jar \
+java -cp niming-lite-config-center-security-1.0.0.jar \
   study.niming.lite.config.center.security.tool.ConfigEncryptTool \
   --root-key-path /secure/root.key \
   --value-env CONFIG_PLAIN_VALUE \
@@ -414,7 +436,7 @@ private volatile String alipaySecretKey;
 定期轮换 CEK 是安全最佳实践，建议每季度执行一次。
 
 ```bash
-java -cp niming-lite-config-center-security-1.0.2.jar \
+java -cp niming-lite-config-center-security-1.0.0.jar \
   study.niming.lite.config.center.security.tool.CekRotateTool \
   --root-key-path /secure/root.key \
   --redis-host 127.0.0.1 \
@@ -458,18 +480,20 @@ niming:
         redis-host: 127.0.0.1            # Redis 主机地址，默认 127.0.0.1
         redis-port: 6379                 # Redis 端口，默认 6379
         redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}  # Redis 密码，建议通过环境变量注入
-        redis-db: 0                      # Redis DB 编号（优先级高于 env-db-mapping）
+        # 无需配置 redis-db：Starter 启动时自动从 DB0 的准入记录（config-center:app:{namespace}）
+        # 中按 namespace+env 精确查找 assignedDb，找不到则直接快速失败。
+
+        # ── 连接模式 ──────────────────────────────────────────────
+        redis-mode: standalone           # 连接模式：standalone（单机/主从，默认）或 sentinel（哨兵）
+        # 哨兵模式专用（redis-mode=sentinel 时必填）：
+        # sentinel-master: mymaster
+        # sentinel-nodes:
+        #   - 192.168.1.10:26379
+        #   - 192.168.1.11:26379
 
         # ── 隔离策略 ──────────────────────────────────────────────
-        namespace: ${spring.application.name}  # 命名空间，默认取 spring.application.name
-        env: prod                        # 当前环境标识，默认 prod
-        cluster-mode: false              # 是否为 Redis Cluster 模式，默认 false
-
-        # 非 cluster 模式下各环境对应的 Redis DB 编号
-        env-db-mapping:
-          prod: 0                        # 生产环境使用 DB 0
-          staging: 1                     # 预发环境使用 DB 1
-          test: 2                        # 测试环境使用 DB 2
+        namespace: ${spring.application.name}  # 命名空间，默认取 spring.application.name，必填
+        env: prod                        # 当前环境标识（如 prod/staging/test/dev），必填
 
         # ── 加载策略 ──────────────────────────────────────────────
         load-order: redis,local,custom   # 配置源加载顺序，默认 redis,local,custom
@@ -503,21 +527,62 @@ bash start.sh
 **方式二：手动启动**
 
 ```bash
-java -Dconfig.root.key.path=~/.niming-lite-config-center/root.key \
-     -jar niming-lite-config-center-manager-1.0.2.jar \
+java -jar niming-lite-config-center-manager-1.0.0.jar \
      --server.port=8081 \
      --niming.lite.config.center.redis-host=127.0.0.1 \
      --niming.lite.config.center.redis-port=6379 \
-     --niming.lite.config.center.redis-db=3 \
-     --niming.lite.config.center.namespace=my-app \
-     --niming.lite.config.center.env=prod
+     --niming.lite.config.center.namespace=default \
+     --niming.lite.config.center.env=prod \
+     --niming.lite.config.center.root-key-dir=/secure/keys
 ```
 
-> **重要**：`-Dconfig.root.key.path` 必须放在 `-jar` 之前作为 JVM 参数传入。若遗漏此参数，加密/解密接口将返回 400 Bad Request。
+> **重要**：管理端使用 `root-key-dir` 指定密钥目录，目录下按 `{namespace}-{env}-root.key` 命名规则存放各应用的密钥文件。
 
 启动后访问 [http://localhost:8081](http://localhost:8081) 打开管理界面。
 
-### 8.2 界面功能说明
+### 8.2 管理端 application.yml 关键配置
+
+```yaml
+niming:
+  lite:
+    config:
+      center:
+        redis-host: 127.0.0.1
+        redis-port: 6379
+        # 连接模式：standalone（单机/主从，默认）或 sentinel（哨兵）
+        redis-mode: standalone
+        # 哨兵模式专用（redis-mode=sentinel 时必填）：
+        # sentinel-master: mymaster
+        # sentinel-nodes:
+        #   - 192.168.1.10:26379
+        #   - 192.168.1.11:26379
+        namespace: default
+        env: prod
+        # 密钥目录：管理端按 {namespace}-{env}-root.key 在此目录下查找密钥文件
+        root-key-dir: /secure/keys
+        # 各环境对应的 Redis DB 列表（管理端内部使用）。
+        # 管理端在注册新应用时，根据此映射为应用分配 assignedDb，并将准入记录
+        # 写入 Redis DB0（Key: config-center:app:{namespace}）。
+        # 客户端 Starter 启动时直接从 DB0 的准入记录中按 namespace+env 读取 assignedDb，
+        # 无需在业务系统中配置 redis-db 或 env-db-mapping。
+        env-db-mapping:
+          prod:
+            - 1
+            - 2
+          staging:
+            - 3
+          test:
+            - 4
+            - 5
+          dev:
+            - 6
+        cek:
+          current-version: 1
+```
+
+> **注意**：`env-db-mapping` 仅供管理端内部使用，用于在注册新应用时分配 `assignedDb`（一个 env 可对应多个 DB）。客户端 Starter 不读取此映射，而是直接从 DB0 的准入记录（`config-center:app:{namespace}`）中按 namespace+env 精确查找 `assignedDb`。若需要为某个 env 分配特定 DB，在此处补充对应条目即可；管理端无需重启，注册新应用时会自动使用最新映射。
+
+### 8.3 界面功能说明
 
 **顶部状态栏**：显示服务健康状态（正常/异常/离线），实时轮询。
 
@@ -532,13 +597,15 @@ java -Dconfig.root.key.path=~/.niming-lite-config-center/root.key \
 - 加密状态：明文（绿色）/ 加密（橙色）
 - 操作：查看明文（仅加密配置）、编辑、删除
 
+**批量复制配置**：配置列表支持多选操作。每行左侧有 checkbox，表头有全选 checkbox，选中后顶部工具栏出现「复制到...」和「取消选择」按钮。点击「复制到...」弹出复制目标弹窗，填写目标 DB 编号、Namespace、Env 及冲突策略（跳过 / 覆盖），点击「开始复制」后逐条执行并展示每条的 copied / skipped / failed 状态及原因。支持跨 DB 复制（源 DB 与目标 DB 可不同）；冲突策略选择「覆盖」时，目标已有记录的版本号自动递增；复制完成后左侧导航树自动刷新。
+
 **查看明文**：点击加密配置行的「查看明文」按钮，弹窗中绿色区域展示解密后的明文，下方同时展示密文原文，支持一键复制明文。明文仅在当次请求中返回，不持久化。
 
 **新增 / 编辑配置**：填写 Key、Value、数据类型（type）和说明（desc），勾选「自动加密」后保存时自动对 Value 加密后存储。类型选择 JSON 时，保存前会对 Value 进行严格 JSON 语法校验，非法 JSON（包括含全角逗号等非标准字符）将被拒绝。
 
 **加密工具**：在「加密工具」卡片中输入明文，点击「加密」生成密文，可复制密文后手动写入 Redis，或通过新增配置界面直接保存。
 
-### 8.3 Namespace / 环境切换
+### 8.4 Namespace / 环境切换
 
 点击上下文卡片中的「✏️ 切换」按钮，在弹窗中输入目标 namespace 和 env，点击「确认切换」后：
 
@@ -548,7 +615,7 @@ java -Dconfig.root.key.path=~/.niming-lite-config-center/root.key \
 
 > **注意**：切换仅影响管理后台当前会话，不影响业务服务的配置读取。
 
-### 8.4 REST API 参考
+### 8.5 REST API 参考
 
 所有接口均返回统一格式：
 
@@ -565,16 +632,23 @@ java -Dconfig.root.key.path=~/.niming-lite-config-center/root.key \
 | `/api/health` | GET | 健康检查 | - |
 | `/api/context` | GET | 获取当前 namespace/env | - |
 | `/api/context` | POST | 切换 namespace/env | `{"namespace":"x","env":"y"}` |
-| `/api/configs` | GET | 获取所有配置（SCAN 游标迭代） | - |
-| `/api/configs/{key:.+}` | GET | 获取单个配置（返回完整 ConfigMeta） | - |
-| `/api/configs/save` | POST | 保存配置 | `{"key":"xxx","value":"yyy","type":"INTEGER","desc":"说明","encrypted":false}` |
-| `/api/configs/{key:.+}/delete` | POST | 删除配置 | - |
-| `/api/configs/encrypt` | POST | 加密并保存配置 | `{"key":"xxx","plainText":"yyy","type":"STRING","desc":"说明"}` |
-| `/api/configs/{key:.+}/decrypt` | POST | 解密查看明文（不修改 Redis） | - |
-| `/api/configs/{key:.+}/ciphertext` | GET | 获取密文原文（不解密） | - |
-| `/api/encrypt` | POST | 加密明文（不写入 Redis） | `{"plainText":"xxx"}` |
+| `/api/configs` | GET | 获取配置列表（需传 db/namespace/env 参数） | - |
+| `/api/configs/{db}/{key:.+}` | GET | 获取单个配置（返回完整 ConfigMeta） | - |
+| `/api/configs/save` | POST | 保存配置 | `{"db":0,"key":"xxx","value":"yyy","type":"INTEGER","desc":"说明","encrypted":false}` |
+| `/api/configs/{key:.+}/delete` | POST | 删除配置 | `{"db":0}` |
+| `/api/configs/encrypt` | POST | 加密并保存配置 | `{"db":0,"key":"xxx","plainText":"yyy","type":"STRING","desc":"说明"}` |
+| `/api/configs/decrypt` | POST | 解密查看明文（不修改 Redis） | `{"db":0,"key":"xxx"}` |
+| `/api/configs/copy` | POST | 批量复制配置到指定 DB/Namespace/Env | `{"keys":["k1","k2"],"sourceDb":0,"targetDb":1,"targetNamespace":"ns","targetEnv":"prod","conflict":"skip"}` |
+| `/api/encrypt` | POST | 加密明文（不写入 Redis） | `{"db":5,"namespace":"x","env":"dev","plainText":"xxx"}` |
 | `/api/cek/version` | GET | 查询 CEK 版本 | - |
 | `/api/cek/init` | POST | 初始化 CEK | - |
+| `/api/nav` | GET | 获取导航树（跨 DB 聚合，含在线状态） | - |
+| `/api/registry` | GET | 获取应用注册列表（含实例在线状态） | - |
+| `/api/admin/app/list` | GET | 查询已注册应用列表 | - |
+| `/api/admin/app/register-upload` | POST (multipart) | 注册应用（文件上传模式） | `namespace`, `env`, `assignedDb`, `rootKeyFile`（文件）, `remark` |
+| `/api/admin/app/export-key` | GET | 导出指定应用的 root.key 文件 | `?namespace=x&env=y` |
+| `/api/admin/app/disable` | POST | 禁用应用（env 可选，不传则禁用所有 env） | `{"namespace":"x","env":"prod"}` |
+| `/api/admin/app/enable` | POST | 启用应用（env 可选，不传则启用所有 env） | `{"namespace":"x","env":"prod"}` |
 
 **`/api/configs` 返回示例**：
 
@@ -620,34 +694,30 @@ java -Dconfig.root.key.path=~/.niming-lite-config-center/root.key \
 
 ## 九、Redis Key 规范
 
-配置中心在 Redis 中使用以下 Key 格式：
+配置中心在 Redis 中使用以下 Key 格式（单机/主从/哨兵模式统一）：
 
-| 类型 | 单机模式 Key 格式 | Cluster 模式 Key 格式 |
-|------|-----------------|---------------------|
-| 普通/加密配置 | `{namespace}:{key}` | `{env}:{namespace}:{key}` |
-| CEK 存储 | `{namespace}:cek:{version}` | `{env}:{namespace}:cek:{version}` |
+| 类型 | Key 格式 |
+|------|---------|
+| 普通/加密配置 | `{namespace}:{key}` |
+| CEK 存储 | `{namespace}:cek:{version}` |
+
+> **CEK 存储位置**：CEK 存储在该 namespace 对应的业务 DB（`assignedDb`）中，与业务配置同库。客户端只读取自己 namespace 对应 DB 中的 CEK，不同 namespace 的 CEK 相互隔离，互不干扰。
 
 **示例**（namespace=`my-app`，env=`prod`）：
 
 ```bash
-# 单机模式
 my-app:pay.timeout          # 普通配置（Value 为 ConfigMeta JSON）
 my-app:pay.secret.key       # 加密配置（ConfigMeta.value 为密文）
 my-app:cek:1                # CEK 版本 1
-
-# Cluster 模式
-prod:my-app:pay.timeout
-prod:my-app:pay.secret.key
-prod:my-app:cek:1
 ```
 
 ---
 
 ## 十、多环境配置
 
-### 10.1 单机多 DB 隔离（推荐）
+### 10.1 多 DB 隔离（推荐）
 
-不同环境使用同一 Redis 实例的不同 DB：
+不同环境使用同一 Redis 实例的不同 DB，DB 分配由管理端集中维护，业务系统只需声明自己的 `env`：
 
 ```yaml
 # application-prod.yml
@@ -655,24 +725,39 @@ niming:
   lite:
     config:
       center:
-        env: prod
-        env-db-mapping:
-          prod: 0
-          staging: 1
-          test: 2
+        env: prod   # 只需声明 env，DB 编号由 Starter 启动时从 DB0 自动查询
 ```
 
-启动时指定 profile：`java -Dspring.profiles.active=prod -jar app.jar`
-
-### 10.2 Cluster 模式 Key 隔离
-
 ```yaml
+# application-staging.yml
 niming:
   lite:
     config:
       center:
-        cluster-mode: true
-        env: prod   # Key 格式变为 prod:my-app:key
+        env: staging
+```
+
+启动时指定 profile：`java -Dspring.profiles.active=prod -jar app.jar`
+
+> **前提**：该应用必须已在管理后台完成注册（包含对应 env 条目），且管理端已启动。Starter 启动时从 DB0 的准入记录中按 namespace+env 精确查找 `assignedDb`，找不到或已禁用则直接快速失败。
+
+### 10.2 哨兵模式多环境
+
+哨兵模式下多环境隔离策略与单机模式完全一致，只需在 `redis-mode` 切换为 `sentinel` 并配置哨兵节点，`env` 声明方式不变：
+
+```yaml
+# application-prod.yml
+niming:
+  lite:
+    config:
+      center:
+        redis-mode: sentinel
+        sentinel-master: mymaster
+        sentinel-nodes:
+          - 192.168.1.10:26379
+          - 192.168.1.11:26379
+          - 192.168.1.12:26379
+        env: prod
 ```
 
 ---
@@ -812,6 +897,14 @@ public class MysqlConfigPersistent implements ConfigPersistent {
 
 A：请确保 `spring.application.name` 或 `niming.lite.config.center.namespace` 已配置，且值不为空字符串或 `"null"`。
 
+**Q：启动报错 "应用 'xxx' 未注册环境 'yyy'"**
+
+A：Starter 启动时从 Redis DB0 的准入记录（`config-center:app:{namespace}`）中按 namespace+env 精确匹配，找不到则拒绝启动。有两种可能原因：① 管理端尚未启动或启动失败，导致 DB0 中没有准入记录，请先确认管理端正常运行；② 该应用尚未在管理后台注册当前 env，请联系管理员在「应用管理」页面为该应用注册对应环境后再启动。
+
+**Q：启动报错 "应用 'xxx' 在环境 'yyy' 的准入已被禁用"**
+
+A：该应用在当前 env 的准入状态为 `disabled`，Starter 直接拒绝启动。请联系管理员在管理后台「应用管理」页面启用对应 env 后再启动。
+
 **Q：启动报错 "以下配置项缺失且无默认值"**
 
 A：Redis 中对应的 Key 不存在，且注解未设置 `defaultValue`。请先向 Redis 写入配置，或为注解添加默认值。
@@ -826,11 +919,15 @@ A：确认 `@EagerValue` 字段所在类与 Spring Boot 主类在同一包或子
 
 **Q：加密配置解密失败**
 
-A：检查根密钥文件路径（`-Dconfig.root.key.path`）是否正确，文件是否存在且权限为 400；检查 `niming.lite.config.center.cek.current-version` 是否与 Redis 中的 CEK 版本一致。
+A：检查以下几点：① 管理端 `root-key-dir` 是否已配置，目录下是否存在 `{namespace}-{env}-root.key` 文件；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 env 的 `assignedDb` 是否正确，DB 分配错误会导致管理端在错误的 DB 下查找配置；③ `niming.lite.config.center.cek.current-version` 是否与 Redis 中的 CEK 版本一致。管理后台支持 `decryptWithFallback`，会自动尝试当前版本及前两个旧版本 CEK，若仍失败则说明 CEK 本身已损坏，需重新生成 CEK 并重新加密配置。
 
-**Q：加密接口返回 400 Bad Request**
+**Q：管理后台显示应用始终离线**
 
-A：最常见原因是启动时未传入 `-Dconfig.root.key.path` JVM 参数，或根密钥文件路径不存在。请确认启动命令中 `-Dconfig.root.key.path` 在 `-jar` 之前，且指向的文件实际存在。
+A：在线判断需要同时满足两个条件：注册记录中 `online` 字段为 `true`，且 `lastHeartbeat` 距当前时间 ≤ 90 秒。若 Redis 中的注册记录是旧版本写入的（不含 `online` 字段），需重启业务服务让新版 SDK 重新写入带 `online` 字段的注册记录。
+
+**Q：管理端加密/解密接口返回「根密钥文件不存在」**
+
+A：管理端使用 `root-key-dir` + `{namespace}-{env}-root.key` 命名规则定位密钥文件。请检查：① 管理端 `application.yml` 中 `root-key-dir` 是否已配置且目录存在；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 env 的 `assignedDb` 是否正确，DB 分配错误会导致管理端用错误的 env 拼接文件名；③ keys 目录下是否存在 `{namespace}-{env}-root.key` 文件（如 `mail-box-dev-root.key`）。
 
 **Q：保存 JSON 类型配置时报错**
 

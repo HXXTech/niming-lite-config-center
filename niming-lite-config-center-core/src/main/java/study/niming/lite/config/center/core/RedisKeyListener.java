@@ -35,16 +35,19 @@ public class RedisKeyListener implements MessageListener {
     private final ConfigRefresher configRefresher;
     private final ConfigCenterProperties properties;
     private final RedisMessageListenerContainer listenerContainer;
+    private final int redisDb;
 
     /** Keyspace Notification 是否可用 */
     private volatile boolean keyspaceNotificationEnabled = false;
 
     public RedisKeyListener(ConfigRefresher configRefresher,
                             ConfigCenterProperties properties,
-                            RedisMessageListenerContainer listenerContainer) {
+                            RedisMessageListenerContainer listenerContainer,
+                            int redisDb) {
         this.configRefresher = configRefresher;
         this.properties = properties;
         this.listenerContainer = listenerContainer;
+        this.redisDb = redisDb;
     }
 
     /**
@@ -55,13 +58,12 @@ public class RedisKeyListener implements MessageListener {
      */
     public void start() {
         try {
-            int db = properties.resolveRedisDb();
             listenerContainer.addMessageListener(this,
-                    new PatternTopic("__keyevent@" + db + "__:set"));
+                    new PatternTopic("__keyevent@" + redisDb + "__:set"));
 
             keyspaceNotificationEnabled = true;
             log.info("Redis Keyspace Notification 监听已启动（仅 set 事件），DB={}, namespace={}",
-                    db, properties.getNamespace());
+                    redisDb, properties.getNamespace());
         } catch (Exception e) {
             keyspaceNotificationEnabled = false;
             log.warn("Redis Keyspace Notification 订阅失败，将退化为纯定时轮询模式。原因: {}",
@@ -77,9 +79,7 @@ public class RedisKeyListener implements MessageListener {
             String namespace = properties.getNamespace();
 
             // 只处理属于当前 namespace 的 Key
-            String keyPrefix = properties.isClusterMode()
-                    ? properties.getEnv() + ":" + namespace + ":"
-                    : namespace + ":";
+            String keyPrefix = namespace + ":";
 
             if (!fullKey.startsWith(keyPrefix)) {
                 return;

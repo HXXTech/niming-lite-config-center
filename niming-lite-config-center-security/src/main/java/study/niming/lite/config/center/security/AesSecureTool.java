@@ -9,9 +9,7 @@ import java.util.Arrays;
 import java.util.Base64;
 
 /**
- * AES 加解密工具。
- * <p>
- * 算法：AES/CBC/PKCS5Padding，256 位密钥。
+ * AES-256-CBC 加解密工具。
  * <p>
  * 密文格式：{@code v1:{Base64(IV)}:{Base64(CipherText)}}
  * <ul>
@@ -54,17 +52,14 @@ public class AesSecureTool {
                     new SecretKeySpec(keyBytes, ALGORITHM),
                     new IvParameterSpec(iv));
             cipherBytes = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
-
-            String ivBase64 = Base64.getEncoder().encodeToString(iv);
-            String cipherBase64 = Base64.getEncoder().encodeToString(cipherBytes);
-            return CIPHER_VERSION + SEPARATOR + ivBase64 + SEPARATOR + cipherBase64;
+            return CIPHER_VERSION + SEPARATOR
+                    + Base64.getEncoder().encodeToString(iv) + SEPARATOR
+                    + Base64.getEncoder().encodeToString(cipherBytes);
         } catch (Exception e) {
             throw new AesException("加密失败", e);
         } finally {
             Arrays.fill(iv, (byte) 0);
-            if (cipherBytes != null) {
-                Arrays.fill(cipherBytes, (byte) 0);
-            }
+            if (cipherBytes != null) Arrays.fill(cipherBytes, (byte) 0);
         }
     }
 
@@ -85,10 +80,8 @@ public class AesSecureTool {
         if (parts.length != 3) {
             throw new AesException("密文格式不合法，期望格式: v1:{IV}:{CipherText}，实际: [已脱敏]");
         }
-
-        String version = parts[0];
-        if (!CIPHER_VERSION.equals(version)) {
-            throw new AesException("不支持的密文版本: " + version);
+        if (!CIPHER_VERSION.equals(parts[0])) {
+            throw new AesException("不支持的密文版本: " + parts[0]);
         }
 
         byte[] iv = null;
@@ -116,15 +109,10 @@ public class AesSecureTool {
     }
 
     /**
-     * 判断字符串是否为本组件生成的密文格式。
-     *
-     * @param value 待判断的字符串
-     * @return true 表示是密文格式
+     * 判断字符串是否为本组件生成的密文格式（{@code v1:...}）。
      */
     public static boolean isCipherText(String value) {
-        if (value == null || value.isEmpty()) {
-            return false;
-        }
+        if (value == null || value.isEmpty()) return false;
         String[] parts = value.split(SEPARATOR, 3);
         return parts.length == 3 && CIPHER_VERSION.equals(parts[0]);
     }
@@ -141,9 +129,6 @@ public class AesSecureTool {
         }
     }
 
-    /**
-     * AES 加解密异常
-     */
     public static class AesException extends RuntimeException {
         public AesException(String message) {
             super(message);

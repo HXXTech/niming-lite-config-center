@@ -12,6 +12,11 @@ import study.niming.lite.config.center.security.CekStore;
  * <p>
  * 使用 {@link RedisCekStoreAdapter} 适配 {@link CekStore} 接口，
  * 保持 security 模块对 Redis 的零依赖。
+ * <p>
+ * 若配置了 {@code niming.lite.config.center.root-key-dir}，
+ * 则全局 {@code cekManager} 会使用 {@code {rootKeyDir}/{namespace}.key}
+ * 作为根密钥（回退逻辑见 {@link ManagerProperties#resolveRootKeyPath(String)}）；
+ * 否则退化为全局单一根密钥模式（由 JVM 参数 {@code -Dconfig.root.key.path=} 控制）。
  */
 @Configuration
 public class CekManagerConfig {
@@ -29,10 +34,13 @@ public class CekManagerConfig {
 
     @Bean
     public CekManager cekManager(CekStore managerCekStore) {
+        // 按 namespace 解析对应的根密钥路径（null 表示使用全局单一根密钥）
+        String rootKeyPath = properties.resolveRootKeyPath(properties.getNamespace());
         CekManager manager = new CekManager(
                 managerCekStore,
                 properties.getNamespace(),
-                properties.getCek().getCurrentVersion());
+                properties.getCek().getCurrentVersion(),
+                rootKeyPath);
         manager.initIfAbsent();
         return manager;
     }
