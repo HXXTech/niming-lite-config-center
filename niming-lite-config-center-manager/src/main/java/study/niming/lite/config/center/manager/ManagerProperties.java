@@ -19,6 +19,7 @@ public class ManagerProperties {
 
     private String redisHost = "127.0.0.1";
     private int redisPort = 6379;
+    private String redisUsername = "";
     private String redisPassword = "";
 
     /**
@@ -109,6 +110,12 @@ public class ManagerProperties {
 
     public int getRedisPort() { return redisPort; }
     public void setRedisPort(int redisPort) { this.redisPort = redisPort; }
+
+    public String getRedisUsername() { return redisUsername; }
+
+    public void setRedisUsername(String redisUsername) {
+        this.redisUsername = redisUsername;
+    }
 
     public String getRedisPassword() { return redisPassword; }
     public void setRedisPassword(String redisPassword) { this.redisPassword = redisPassword; }

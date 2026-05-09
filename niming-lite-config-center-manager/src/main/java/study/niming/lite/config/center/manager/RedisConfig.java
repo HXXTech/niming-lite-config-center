@@ -114,6 +114,9 @@ public class RedisConfig {
         if (properties.getRedisPassword() != null && !properties.getRedisPassword().isEmpty()) {
             config.setPassword(properties.getRedisPassword());
         }
+        if (properties.getRedisUsername() != null && !properties.getRedisUsername().isEmpty()) {
+            config.setUsername(properties.getRedisUsername());
+        }
         return new LettuceConnectionFactory(config);
     }
 

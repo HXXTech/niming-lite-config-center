@@ -17,6 +17,7 @@ niming:
         # ── 单机/主从模式（默认）──────────────────────────────────────────────
         redis-host: 127.0.0.1
         redis-port: 6379
+        redis-username: ""
         redis-password: ""
         # 连接模式：standalone（单机/主从，默认）或 sentinel（哨兵）
         redis-mode: standalone
@@ -38,7 +39,7 @@ niming:
         #   /secure/keys/mail-box.key      # mail-box namespace 专属密钥
         #   /secure/keys/order-service.key
         # 为空时退化为全局单一根密钥模式（由 start.sh 的 ROOT_KEY_PATH 控制）。
-        root-key-dir: "/Users/hexiang03/Desktop/niming-lite-config-center/keys"
+        root-key-dir: "keys/"
         # 各环境对应的 Redis DB 编号列表（一对多）。
         # 一个 env 可对应多个 DB，一个 DB 只能属于一个 env。
         # 注册应用时从该 env 的可用 DB 列表中选择一个分配给应用。
