@@ -39,6 +39,7 @@ public class ConfigRefresher {
     private final ConfigInjector configInjector;
     private final ConfigCenterProperties properties;
     private final BeanConfigIndex beanConfigIndex;
+    private final StaticConfigIndex staticConfigIndex;
     private final ObjectMapper objectMapper;
 
     /**
@@ -66,11 +67,13 @@ public class ConfigRefresher {
                            ConfigInjector configInjector,
                            ConfigCenterProperties properties,
                            BeanConfigIndex beanConfigIndex,
+                           StaticConfigIndex staticConfigIndex,
                            ObjectMapper objectMapper) {
         this.configContext = configContext;
         this.configInjector = configInjector;
         this.properties = properties;
         this.beanConfigIndex = beanConfigIndex;
+        this.staticConfigIndex = staticConfigIndex;
         this.objectMapper = objectMapper;
 
         this.retryScheduler = Executors.newScheduledThreadPool(2, r -> {
@@ -107,14 +110,20 @@ public class ConfigRefresher {
      */
     public void refreshByKey(String configKey) {
         log.debug("收到配置变更通知，key={}", configKey);
-        List<BeanConfigIndex.FieldBinding> fieldBindings = beanConfigIndex.getFieldBindings(configKey);
-        if (fieldBindings.isEmpty()) {
+        List<BeanConfigIndex.FieldBinding> beanBindings = beanConfigIndex.getFieldBindings(configKey);
+        List<BeanConfigIndex.FieldBinding> staticBindings = staticConfigIndex.getBindings(configKey);
+
+        // 合并实例字段和 static 字段的绑定
+        List<BeanConfigIndex.FieldBinding> allBindings = new java.util.ArrayList<>(beanBindings);
+        allBindings.addAll(staticBindings);
+
+        if (allBindings.isEmpty()) {
             log.debug("key={} 无绑定字段，跳过刷新", configKey);
             return;
         }
 
         // 提交所有字段刷新任务，收集 Future
-        CompletableFuture<?>[] futures = fieldBindings.stream()
+        CompletableFuture<?>[] futures = allBindings.stream()
                 .map(binding -> submitWithRetry(binding, AuditLogger.Source.KEYSPACE_NOTIFY, 1))
                 .toArray(CompletableFuture[]::new);
 
@@ -148,11 +157,17 @@ public class ConfigRefresher {
         // 顺带清理死条目：prototype Bean 被 GC 回收后，其对应的索引条目会永久残留，
         // 借助每次全量同步的时机清理，避免索引集合随 prototype Bean 的创建销毁无限膨胀。
         int purged = beanConfigIndex.purgeDeadEntries();
+        // static 索引无需清理
         if (purged > 0) {
             log.debug("全量同步清理已回收 Bean 的索引死条目: {} 条", purged);
         }
 
-        List<BeanConfigIndex.FieldBinding> allBindings = beanConfigIndex.getAllFieldBindings();
+        // 合并实例字段和 static 字段的绑定
+        List<BeanConfigIndex.FieldBinding> beanBindings = beanConfigIndex.getAllFieldBindings();
+        List<BeanConfigIndex.FieldBinding> staticBindings = staticConfigIndex.getAllBindings();
+        List<BeanConfigIndex.FieldBinding> allBindings = new java.util.ArrayList<>(beanBindings);
+        allBindings.addAll(staticBindings);
+
         if (allBindings.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
@@ -187,7 +202,8 @@ public class ConfigRefresher {
         CompletableFuture<Void> future = new CompletableFuture<>();
         syncExecutor.submit(() -> {
             Object bean = binding.getBean();
-            if (bean == null) {
+            // static 字段 getBean() 返回 null，但不应跳过刷新
+            if (bean == null && !binding.isStatic()) {
                 log.debug("跳过已回收 Bean 的字段刷新: key={}", binding.configKey);
                 future.complete(null);
                 return;
@@ -225,7 +241,8 @@ public class ConfigRefresher {
         CompletableFuture<Void> future = new CompletableFuture<>();
         retryScheduler.submit(() -> {
             Object bean = binding.getBean();
-            if (bean == null) {
+            // static 字段 getBean() 返回 null，但不应跳过刷新
+            if (bean == null && !binding.isStatic()) {
                 // Bean 已被 GC 回收（prototype 场景），跳过刷新
                 log.debug("跳过已回收 Bean 的字段刷新: key={}", binding.configKey);
                 future.complete(null);

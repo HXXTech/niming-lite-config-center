@@ -394,7 +394,9 @@ public class ConfigCenterAutoConfiguration
                                            ConfigInjector configInjector,
                                            BeanConfigIndex beanConfigIndex,
                                            @Qualifier("configCenterObjectMapper") ObjectMapper configCenterObjectMapper) {
-        return new ConfigRefresher(configContext, configInjector, properties, beanConfigIndex, configCenterObjectMapper);
+        // StaticConfigIndex 由 BeanConfigIndex 内部管理，通过 getStaticConfigIndex() 获取
+        return new ConfigRefresher(configContext, configInjector, properties,
+                beanConfigIndex, beanConfigIndex.getStaticConfigIndex(), configCenterObjectMapper);
     }
 
     // ── 应用注册 ──────────────────────────────────────────────────────────────
