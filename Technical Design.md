@@ -72,8 +72,10 @@
 | 自动装配 | `ConfigCenterAutoConfiguration` | Bean 注册、启动初始化、生命周期管理 |
 | 优先加载 | `ConfigCenterEnvironmentPostProcessor` | `@EagerValue` 在 Bean 初始化前注入 Environment |
 | 配置上下文 | `ConfigContextImpl` | 多源加载、内存缓存、Redis 熔断与探活，从 ConfigMeta 中提取 value 字段 |
-| Bean 索引 | `BeanConfigIndex` | 启动时预建 configKey→字段/回调 映射表 |
-| 配置注入 | `ConfigInjector` | 字段反射注入、类型转换，统一处理 `@ConfigValue`（含 `encrypted=true`） |
+| Bean 索引 | `BeanConfigIndex` | 启动时预建 configKey→字段/回调 映射表，支持实例字段和 static 字段 |
+| 配置索引接口 | `ConfigIndex` | 统一字段索引接口，由 `BeanConfigIndex`（实例字段）和 `StaticConfigIndex`（static 字段）实现 |
+| Static 索引 | `StaticConfigIndex` | 专门管理 `@ConfigValue` 标注的 static 字段绑定，static 字段永生无需清理 |
+| 配置注入 | `ConfigInjector` | 字段反射注入、类型转换，统一处理 `@ConfigValue`（含 `encrypted=true`），支持实例和 static 字段 |
 | 配置刷新 | `ConfigRefresher` | 索引驱动热更新、异步重试 |
 | 启动校验 | `ConfigChecker` | 必填配置存在性与类型校验 |
 | 本地缓存 | `LocalYamlPersistent` | YAML 降级缓存，原子写文件 |
@@ -177,11 +179,16 @@ niming:
 启动时一次性扫描所有 Bean，建立两张映射表：
 
 ```
-fieldIndex:   configKey → List<FieldBinding>   // 字段绑定
+fieldIndex:   configKey → List<FieldBinding>   // 实例字段绑定
+staticFieldIndex: configKey → List<FieldBinding>  // static 字段绑定（由 StaticConfigIndex 管理）
 callbackIndex: configKey → List<MethodBinding>  // 回调方法绑定
 ```
 
-`FieldBinding` 包含：Bean 实例、Field 对象（已预设 `setAccessible(true)`）、configKey、是否加密（取自 `@ConfigValue.encrypted()`）。
+`FieldBinding` 包含：Bean 实例（static 字段为 null）、Field 对象（已预设 `setAccessible(true)`）、configKey、是否加密（取自 `@ConfigValue.encrypted()`）、是否为 static 字段。
+
+**实例字段 vs static 字段处理**：
+- **实例字段**：通过 `WeakReference` 持有 Bean 实例，防止 prototype Bean 内存泄漏；定期清理已 GC 回收的 Bean 对应的绑定
+- **static 字段**：由 `StaticConfigIndex` 单独管理，不持有 Bean 引用，static 字段永生无需清理
 
 `AbstractConfigDrivenHolder` 子类的 `rebuild` 方法会自动注册为其所有 configKey 的内置回调，无需手动添加 `@OnConfigChanged`。
 
@@ -907,7 +914,85 @@ public class AlipayClientHolder extends AbstractConfigDrivenHolder<AlipayClient>
 
 ---
 
-## 十四、依赖说明
+## 十四、命令行工具
+
+安全模块（`niming-lite-config-center-security`）提供以下命令行工具，便于在 CI/CD 流程或脚本中使用：
+
+### 14.1 RootKeyGenTool（根密钥生成）
+
+**类路径**：`study.niming.lite.config.center.security.tool.RootKeyGenTool`
+
+生成符合安全要求的 32 字节随机根密钥文件，自动设置文件权限为 400（仅 POSIX 系统）。
+
+```bash
+java -cp niming-lite-config-center-security-*.jar \
+  study.niming.lite.config.center.security.tool.RootKeyGenTool \
+  --output /secure/root.key
+```
+
+**参数说明**：
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `--output, -o` | 是 | 根密钥输出文件路径 |
+
+### 14.2 ConfigEncryptTool（配置加密）
+
+**类路径**：`study.niming.lite.config.center.security.tool.ConfigEncryptTool`
+
+将明文加密为密文，明文通过环境变量传入，防止进程列表泄露。
+
+```bash
+# 明文通过环境变量传入
+export CONFIG_PLAIN_VALUE="your-secret-value"
+
+java -cp niming-lite-config-center-security-*.jar \
+  study.niming.lite.config.center.security.tool.ConfigEncryptTool \
+  --root-key-path /secure/root.key \
+  --value-env CONFIG_PLAIN_VALUE \
+  --namespace my-app \
+  --cek-version 1
+
+# 使用完毕后清除环境变量
+unset CONFIG_PLAIN_VALUE
+```
+
+**参数说明**：
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `--root-key-path` | 是 | 根密钥文件路径 |
+| `--value-env` | 是 | 包含明文的环境变量名 |
+| `--namespace` | 是 | 命名空间 |
+| `--cek-version` | 否 | CEK 版本号（默认：1） |
+
+### 14.3 CekRotateTool（CEK 轮换）
+
+**类路径**：`study.niming.lite.config.center.security.tool.CekRotateTool`
+
+定期轮换 CEK，自动完成新 CEK 生成、历史密文重加密。
+
+```bash
+java -cp niming-lite-config-center-security-*.jar \
+  study.niming.lite.config.center.security.tool.CekRotateTool \
+  --root-key-path /secure/root.key \
+  --redis-host 127.0.0.1 \
+  --redis-port 6379 \
+  --namespace my-app \
+  --current-version 1
+```
+
+**参数说明**：
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `--root-key-path` | 是 | 根密钥文件路径 |
+| `--redis-host` | 否 | Redis 主机地址（默认：127.0.0.1） |
+| `--redis-port` | 否 | Redis 端口（默认：6379） |
+| `--redis-password-env` | 否 | Redis 密码环境变量名 |
+| `--namespace` | 是 | 命名空间 |
+| `--current-version` | 是 | 当前 CEK 版本号 |
+
+---
+
+## 十五、依赖说明
 
 | 依赖 | 版本 | 说明 |
 |------|------|------|

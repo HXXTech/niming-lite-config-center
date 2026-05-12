@@ -40,7 +40,9 @@
 **US-01 普通配置注入**
 作为业务开发者，我希望通过一个注解就能把 Redis 中的配置值注入到 Bean 字段里，这样我就不需要手动读取 Redis 或解析字符串，可以像使用普通字段一样直接使用配置值。
 
-验收标准：在字段上标注 `@ConfigValue("key")`，应用启动后字段自动被赋值；支持 `String`、`Integer`、`Long`、`Boolean`、`Double`、`Float` 等常用类型；配置不存在且无默认值时启动失败并给出明确提示。
+验收标准：在字段上标注 `@ConfigValue("key")`，应用启动后字段自动被赋值；支持 `String`、`Integer`、`Long`、`Boolean`、`Double`、`Float` 等常用类型；支持实例字段和 `static` 字段注入；配置不存在且无默认值时启动失败并给出明确提示。
+
+> **static 字段注入说明**：`@ConfigValue` 支持标注在 `static` 字段上，框架通过 `StaticConfigIndex` 单独管理 static 字段绑定。static 字段属于类而非实例，不受 GC 影响，因此无需清理死条目。static 字段同样支持动态刷新，但字段必须声明为 `volatile` 以保证内存可见性。
 
 **US-02 加密配置注入**
 作为业务开发者，我希望使用加密配置时和普通配置的用法完全一致，不需要在代码里手动解密，这样密钥管理逻辑就不会散落在业务代码中。
@@ -105,15 +107,63 @@
 
 验收标准：提供 `CekRotateTool` 命令行工具，自动完成新 CEK 生成、历史密文重加密、版本号提示更新全流程；轮换期间新旧版本 CEK 并存，最多兼容回退 2 个旧版本；滚动发布期间各实例均可正常解密。
 
+> **工具位置**：`study.niming.lite.config.center.security.tool.CekRotateTool`
+> 
+> **使用示例**：
+> ```bash
+> java -cp niming-lite-config-center-security-*.jar \
+>   study.niming.lite.config.center.security.tool.CekRotateTool \
+>   --root-key-path /secure/root.key \
+>   --redis-host 127.0.0.1 \
+>   --redis-port 6379 \
+>   --namespace my-app \
+>   --current-version 1
+> ```
+
 **US-13 命令行加密工具**
 作为运维人员，我希望在不启动管理后台的情况下，也能通过命令行将明文加密为密文，便于在 CI/CD 流程或脚本中使用。
 
 验收标准：提供 `ConfigEncryptTool` 命令行工具；明文通过环境变量传入，不在命令行参数中直接传值，防止进程列表泄露；输出密文字符串可直接写入 Redis。
 
+> **工具位置**：`study.niming.lite.config.center.security.tool.ConfigEncryptTool`
+>
+> **使用示例**：
+> ```bash
+> # 明文通过环境变量传入
+> export CONFIG_PLAIN_VALUE="your-secret-value"
+>
+> java -cp niming-lite-config-center-security-*.jar \
+>   study.niming.lite.config.center.security.tool.ConfigEncryptTool \
+>   --root-key-path /secure/root.key \
+>   --value-env CONFIG_PLAIN_VALUE \
+>   --namespace my-app \
+>   --cek-version 1
+>
+> # 使用完毕后清除环境变量
+> unset CONFIG_PLAIN_VALUE
+> ```
+
 **US-14 根密钥生成**
 作为运维人员，我希望有一个工具帮我生成符合安全要求的根密钥文件，不需要自己写脚本生成随机字节。
 
 验收标准：提供 `RootKeyGenTool` 命令行工具，生成 32 字节随机根密钥文件，自动设置文件权限为 400。
+
+> **工具位置**：`study.niming.lite.config.center.security.tool.RootKeyGenTool`
+>
+> **使用示例**：
+> ```bash
+> java -cp niming-lite-config-center-security-*.jar \
+>   study.niming.lite.config.center.security.tool.RootKeyGenTool \
+>   --output /secure/root.key
+> ```
+>
+> **输出示例**：
+> ```
+> [OK] 根密钥已生成: /secure/root.key
+> [INFO] 文件大小: 32 字节
+> [INFO] 权限已设置为 400（仅所有者可读）
+> [WARN] 请妥善保管此文件，不要提交到代码仓库！
+> ```
 
 ---
 

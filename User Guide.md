@@ -166,6 +166,32 @@ private volatile String dbPassword;
 > private Map<String, Integer> configMap;  // Map<String, Integer> 类型
 > ```
 
+**static 字段注入**：
+
+`@ConfigValue` 支持标注在 `static` 字段上，适用于工具类、常量类等场景：
+
+```java
+@Component
+public class AppConfig {
+    // static 字段同样支持动态刷新
+    @ConfigValue(value = "app.max-connections", defaultValue = "100")
+    private static volatile Integer maxConnections;
+
+    @ConfigValue(value = "app.api-key", encrypted = true)
+    private static volatile String apiKey;
+
+    public static Integer getMaxConnections() {
+        return maxConnections;
+    }
+
+    public static String getApiKey() {
+        return apiKey;
+    }
+}
+```
+
+> **注意**：static 字段同样必须声明为 `volatile`，以保证动态刷新时的内存可见性。
+
 > **重要**：字段必须声明为 `volatile`，保证动态刷新时的内存可见性。
 
 > **注意**：使用 `encrypted = true` 前，需先完成根密钥生成和 CEK 初始化（见第五章）。
@@ -371,6 +397,8 @@ public class PayService {
 
 ### 5.1 第一步：生成根密钥
 
+使用 `RootKeyGenTool` 生成符合安全要求的根密钥：
+
 ```bash
 java -cp niming-lite-config-center-security-1.0.0.jar \
   study.niming.lite.config.center.security.tool.RootKeyGenTool \
@@ -379,8 +407,16 @@ java -cp niming-lite-config-center-security-1.0.0.jar \
 
 输出示例：
 ```
-[OK] 根密钥已生成: /secure/root.key（权限已设置为 400）
+[OK] 根密钥已生成: /secure/root.key
+[INFO] 文件大小: 32 字节
+[INFO] 权限已设置为 400（仅所有者可读）
+[WARN] 请妥善保管此文件，不要提交到代码仓库！
 ```
+
+**参数说明**：
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `--output, -o` | 是 | 根密钥输出文件路径 |
 
 > **安全要求**：根密钥文件权限必须为 400（仅所有者可读），不得提交到代码仓库，不得在多台机器间共享同一个根密钥文件。
 
@@ -403,10 +439,12 @@ java -Dconfig.root.key.path=/secure/root.key -jar your-app.jar
 
 ### 5.3 第三步：加密配置值
 
-**方式一：使用命令行工具**
+**方式一：使用命令行工具（推荐用于 CI/CD）**
+
+使用 `ConfigEncryptTool` 将明文加密为密文：
 
 ```bash
-# 明文通过环境变量传入，不在命令行中直接传值
+# 明文通过环境变量传入，不在命令行中直接传值（防止进程列表泄露）
 export CONFIG_PLAIN_VALUE="your-secret-value"
 
 java -cp niming-lite-config-center-security-1.0.0.jar \
@@ -414,15 +452,23 @@ java -cp niming-lite-config-center-security-1.0.0.jar \
   --root-key-path /secure/root.key \
   --value-env CONFIG_PLAIN_VALUE \
   --namespace my-app \
-  --cek-version 1 \
-  --redis-host 127.0.0.1 \
-  --redis-port 6379
+  --cek-version 1
 
 # 使用完毕后清除环境变量
 unset CONFIG_PLAIN_VALUE
 ```
 
-**方式二：使用管理后台（推荐）**
+**参数说明**：
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `--root-key-path` | 是 | 根密钥文件路径 |
+| `--value-env` | 是 | 包含明文的环境变量名 |
+| `--namespace` | 是 | 命名空间 |
+| `--cek-version` | 否 | CEK 版本号（默认：1） |
+
+> **安全提示**：明文必须通过环境变量传入，不要直接写在命令行中；使用后立即 `unset` 环境变量。
+
+**方式二：使用管理后台**
 
 启动管理后台后，在「加密工具」卡片中输入明文，点击「加密」即可获得密文，再通过「新增配置」保存，或直接勾选「自动加密」一步完成。详见第八章。
 
@@ -449,6 +495,8 @@ private volatile String alipaySecretKey;
 
 定期轮换 CEK 是安全最佳实践，建议每季度执行一次。
 
+使用 `CekRotateTool` 执行轮换：
+
 ```bash
 java -cp niming-lite-config-center-security-1.0.0.jar \
   study.niming.lite.config.center.security.tool.CekRotateTool \
@@ -460,9 +508,19 @@ java -cp niming-lite-config-center-security-1.0.0.jar \
   --current-version 1
 ```
 
+**参数说明**：
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `--root-key-path` | 是 | 根密钥文件路径 |
+| `--redis-host` | 否 | Redis 主机地址（默认：127.0.0.1） |
+| `--redis-port` | 否 | Redis 端口（默认：6379） |
+| `--redis-password-env` | 否 | Redis 密码环境变量名 |
+| `--namespace` | 是 | 命名空间 |
+| `--current-version` | 是 | 当前 CEK 版本号 |
+
 工具自动完成：
 1. 生成新 CEK（版本 2），用 RootKey 加密后存入 Redis
-2. 扫描 namespace 下所有密文配置，用旧 CEK 解密后用新 CEK 重加密
+2. SCAN 扫描 namespace 下所有密文配置，用旧 CEK 解密后用新 CEK 重加密
 3. 提示将 `niming.lite.config.center.cek.current-version` 更新为 2
 
 轮换完成后，更新配置：
