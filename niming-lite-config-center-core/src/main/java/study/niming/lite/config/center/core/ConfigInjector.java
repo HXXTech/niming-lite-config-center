@@ -1,5 +1,6 @@
 package study.niming.lite.config.center.core;
 
+import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -10,6 +11,8 @@ import study.niming.lite.config.center.api.ConfigContext;
 import study.niming.lite.config.center.security.SecureConfigLoader;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -123,7 +126,7 @@ public class ConfigInjector {
                 return;
             }
 
-            Object converted = convertType(resolvedValue, field.getType(), key);
+            Object converted = convertType(resolvedValue, field.getGenericType(), key);
             setFieldValue(bean, field, converted);
 
             if (isEncrypted) {
@@ -157,7 +160,7 @@ public class ConfigInjector {
                     ? secureConfigLoader.decrypt(rawValue, key)
                     : rawValue;
 
-            Object converted = convertType(resolvedValue, field.getType(), key);
+            Object converted = convertType(resolvedValue, field.getGenericType(), key);
             setFieldValue(bean, field, converted);
             log.debug("配置注入成功: bean={}, field={}, key={}",
                     bean.getClass().getSimpleName(), field.getName(), key);
@@ -172,26 +175,43 @@ public class ConfigInjector {
      * 类型转换：String → 目标类型。
      * <p>
      * 转换失败时抛出 {@link TypeConvertException}，由调用方决定是否使用默认值。
+     * <p>
+     * 支持简单类型（String、Integer、Long、Boolean）和复杂类型（POJO、List、Map）。
+     * 对于泛型类型（如 List&lt;Foo&gt;、Map&lt;String, Bar&gt;），通过 {@link JavaType} 正确保留泛型信息。
      */
-    public Object convertType(String value, Class<?> targetType, String key) {
+    public Object convertType(String value, Type genericType, String key) {
         if (value == null) return null;
         try {
-            if (String.class.equals(targetType)) {
-                return value;
-            } else if (Integer.class.equals(targetType) || int.class.equals(targetType)) {
-                return Integer.parseInt(value.trim());
-            } else if (Long.class.equals(targetType) || long.class.equals(targetType)) {
-                return Long.parseLong(value.trim());
-            } else if (Boolean.class.equals(targetType) || boolean.class.equals(targetType)) {
-                return Boolean.parseBoolean(value.trim());
-            } else {
-                // 尝试 JSON 反序列化为 POJO（原子操作：先完成反序列化，再替换引用）
-                return objectMapper.readValue(value, targetType);
+            // 先用简单类型匹配，处理非泛型的简单类型
+            if (genericType instanceof Class<?>) {
+                Class<?> targetClass = (Class<?>) genericType;
+                if (String.class.equals(targetClass)) {
+                    return value;
+                } else if (Integer.class.equals(targetClass) || int.class.equals(targetClass)) {
+                    return Integer.parseInt(value.trim());
+                } else if (Long.class.equals(targetClass) || long.class.equals(targetClass)) {
+                    return Long.parseLong(value.trim());
+                } else if (Boolean.class.equals(targetClass) || boolean.class.equals(targetClass)) {
+                    return Boolean.parseBoolean(value.trim());
+                } else if (Double.class.equals(targetClass) || double.class.equals(targetClass)) {
+                    return Double.parseDouble(value.trim());
+                } else if (Float.class.equals(targetClass) || float.class.equals(targetClass)) {
+                    return Float.parseFloat(value.trim());
+                }
             }
+
+            // 处理泛型类型（List<Foo>、Map<String, Bar>）或复杂 POJO 类型
+            // 使用 JavaType 保留泛型信息，确保 Jackson 能正确反序列化
+            JavaType javaType = (genericType instanceof ParameterizedType)
+                    ? objectMapper.getTypeFactory().constructType(genericType)
+                    : objectMapper.getTypeFactory().constructType(genericType);
+
+            log.debug("ConfigValue JSON 反序列化类型: genericType={}, key={}", javaType, key);
+            return objectMapper.readValue(value.trim(), javaType);
         } catch (Exception e) {
             // 不在异常消息中打印实际值，防止加密配置场景下明文泄露到日志
             throw new TypeConvertException(
-                    "配置 [" + key + "] 类型转换失败，期望类型: " + targetType.getSimpleName()
+                    "配置 [" + key + "] 类型转换失败，期望类型: " + genericType.getTypeName()
                             + "，实际值: [REDACTED]", e);
         }
     }

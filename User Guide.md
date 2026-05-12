@@ -150,7 +150,21 @@ private volatile String dbPassword;
 | `defaultValue` | String | 否 | 默认值，空字符串表示无默认值；`encrypted=true` 时填写明文默认值 |
 | `encrypted` | boolean | 否 | 是否为加密配置，默认 `false`；设为 `true` 时自动解密后注入，审计日志中不记录任何值 |
 
-**支持的字段类型**：`String`、`Integer`/`int`、`Long`/`long`、`Boolean`/`boolean`、`Double`/`double`、`Float`/`float`
+**支持的字段类型**：
+- 简单类型：`String`、`Integer`/`int`、`Long`/`long`、`Boolean`/`boolean`、`Double`/`double`、`Float`/`float`
+- 复杂类型：**POJO**、`List<T>`、`Map<K,V>` 等（通过 Jackson JSON 反序列化自动转换）
+
+> **示例**：POJO 和 List 类型注入
+> ```java
+> @ConfigValue("app.rate-limit.policy")
+> private RateLimitPolicy policy;           // POJO 类型
+>
+> @ConfigValue("rate.limit.whitelist")
+> private List<String> whitelist;           // List<String> 类型
+>
+> @ConfigValue("app.config.map")
+> private Map<String, Integer> configMap;  // Map<String, Integer> 类型
+> ```
 
 > **重要**：字段必须声明为 `volatile`，保证动态刷新时的内存可见性。
 
