@@ -3,7 +3,6 @@ package study.niming.lite.config.center.core;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import study.niming.lite.config.center.api.ConfigContext;
 import study.niming.lite.config.center.autoconfigure.ConfigCenterProperties;
 
 import java.lang.reflect.Field;
@@ -35,10 +34,11 @@ public class ConfigRefresher {
     /** 初始重试间隔（ms），后续按指数退避：1s → 2s → 4s */
     private static final long INITIAL_RETRY_INTERVAL_MS = 1000L;
 
-    private final ConfigContext configContext;
+    private final ConfigContextImpl configContext;
     private final ConfigInjector configInjector;
     private final ConfigCenterProperties properties;
     private final BeanConfigIndex beanConfigIndex;
+    private final StaticConfigIndex staticConfigIndex;
     private final ObjectMapper objectMapper;
 
     /**
@@ -62,30 +62,38 @@ public class ConfigRefresher {
     /** 全量同步线程池有界队列容量 */
     private static final int SYNC_QUEUE_CAPACITY = 500;
 
-    public ConfigRefresher(ConfigContext configContext,
+    public ConfigRefresher(ConfigContextImpl configContext,
                            ConfigInjector configInjector,
                            ConfigCenterProperties properties,
                            BeanConfigIndex beanConfigIndex,
+                           StaticConfigIndex staticConfigIndex,
                            ObjectMapper objectMapper) {
         this.configContext = configContext;
         this.configInjector = configInjector;
         this.properties = properties;
         this.beanConfigIndex = beanConfigIndex;
+        this.staticConfigIndex = staticConfigIndex;
         this.objectMapper = objectMapper;
 
+        // 线程命名计数器：使用 AtomicInteger 保证多线程场景下线程名唯一，
+        // 提取为具名局部变量以提升可读性。
+        java.util.concurrent.atomic.AtomicInteger retryThreadIdx =
+                new java.util.concurrent.atomic.AtomicInteger(0);
         this.retryScheduler = Executors.newScheduledThreadPool(2, r -> {
-            Thread t = new Thread(r, "config-center-retry");
+            Thread t = new Thread(r, "config-center-retry-" + retryThreadIdx.incrementAndGet());
             t.setDaemon(true);
             return t;
         });
 
+        java.util.concurrent.atomic.AtomicInteger syncThreadIdx =
+                new java.util.concurrent.atomic.AtomicInteger(0);
         int syncThreads = properties.getSyncThreads();
         this.syncExecutor = new java.util.concurrent.ThreadPoolExecutor(
                 syncThreads, syncThreads,
                 0L, TimeUnit.MILLISECONDS,
                 new java.util.concurrent.ArrayBlockingQueue<>(SYNC_QUEUE_CAPACITY),
                 r -> {
-                    Thread t = new Thread(r, "config-center-sync");
+                    Thread t = new Thread(r, "config-center-sync-" + syncThreadIdx.incrementAndGet());
                     t.setDaemon(true);
                     return t;
                 },
@@ -107,24 +115,35 @@ public class ConfigRefresher {
      */
     public void refreshByKey(String configKey) {
         log.debug("收到配置变更通知，key={}", configKey);
-        List<BeanConfigIndex.FieldBinding> fieldBindings = beanConfigIndex.getFieldBindings(configKey);
-        if (fieldBindings.isEmpty()) {
+        // 清除该 key 的内存缓存（含负缓存哨兵），确保后续 configContext.get() 能读到最新值
+        configContext.invalidateCache(configKey);
+        List<BeanConfigIndex.FieldBinding> beanBindings = beanConfigIndex.getFieldBindings(configKey);
+        List<BeanConfigIndex.FieldBinding> staticBindings = staticConfigIndex.getBindings(configKey);
+
+        // 合并实例字段和 static 字段的绑定
+        List<BeanConfigIndex.FieldBinding> allBindings = new java.util.ArrayList<>(beanBindings);
+        allBindings.addAll(staticBindings);
+
+        if (allBindings.isEmpty()) {
             log.debug("key={} 无绑定字段，跳过刷新", configKey);
             return;
         }
 
         // 提交所有字段刷新任务，收集 Future
-        CompletableFuture<?>[] futures = fieldBindings.stream()
+        CompletableFuture<?>[] futures = allBindings.stream()
                 .map(binding -> submitWithRetry(binding, AuditLogger.Source.KEYSPACE_NOTIFY, 1))
                 .toArray(CompletableFuture[]::new);
 
-        // 所有字段刷新完成后，再触发回调——保证回调时字段已是最新值
+        // 仅当所有字段刷新成功时才触发回调，避免在部分字段失败时执行 @OnConfigChanged
         List<BeanConfigIndex.MethodBinding> callbacks = beanConfigIndex.getCallbackBindings(configKey);
         if (!callbacks.isEmpty()) {
-            CompletableFuture.allOf(futures).thenRunAsync(
-                    () -> invokeCallbacks(callbacks, configKey),
-                    retryScheduler
-            );
+            CompletableFuture.allOf(futures)
+                    .thenRunAsync(() -> invokeCallbacks(callbacks, configKey), retryScheduler)
+                    .exceptionally(ex -> {
+                        log.warn("key={} 存在字段刷新失败，跳过 @OnConfigChanged 回调: {}",
+                                configKey, rootCauseMessage(ex));
+                        return null;
+                    });
         }
     }
 
@@ -145,14 +164,22 @@ public class ConfigRefresher {
      */
     public CompletableFuture<Void> refreshAll() {
         log.debug("执行全量配置同步");
+        // 清空全部内存缓存（含负缓存哨兵），确保全量同步时所有 key 都从 Redis 重新加载
+        configContext.invalidateAllCache();
         // 顺带清理死条目：prototype Bean 被 GC 回收后，其对应的索引条目会永久残留，
         // 借助每次全量同步的时机清理，避免索引集合随 prototype Bean 的创建销毁无限膨胀。
         int purged = beanConfigIndex.purgeDeadEntries();
+        // static 索引无需清理
         if (purged > 0) {
             log.debug("全量同步清理已回收 Bean 的索引死条目: {} 条", purged);
         }
 
-        List<BeanConfigIndex.FieldBinding> allBindings = beanConfigIndex.getAllFieldBindings();
+        // 合并实例字段和 static 字段的绑定
+        List<BeanConfigIndex.FieldBinding> beanBindings = beanConfigIndex.getAllFieldBindings();
+        List<BeanConfigIndex.FieldBinding> staticBindings = staticConfigIndex.getAllBindings();
+        List<BeanConfigIndex.FieldBinding> allBindings = new java.util.ArrayList<>(beanBindings);
+        allBindings.addAll(staticBindings);
+
         if (allBindings.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
@@ -187,7 +214,8 @@ public class ConfigRefresher {
         CompletableFuture<Void> future = new CompletableFuture<>();
         syncExecutor.submit(() -> {
             Object bean = binding.getBean();
-            if (bean == null) {
+            // static 字段 getBean() 返回 null，但不应跳过刷新
+            if (bean == null && !binding.isStatic()) {
                 log.debug("跳过已回收 Bean 的字段刷新: key={}", binding.configKey);
                 future.complete(null);
                 return;
@@ -225,7 +253,8 @@ public class ConfigRefresher {
         CompletableFuture<Void> future = new CompletableFuture<>();
         retryScheduler.submit(() -> {
             Object bean = binding.getBean();
-            if (bean == null) {
+            // static 字段 getBean() 返回 null，但不应跳过刷新
+            if (bean == null && !binding.isStatic()) {
                 // Bean 已被 GC 回收（prototype 场景），跳过刷新
                 log.debug("跳过已回收 Bean 的字段刷新: key={}", binding.configKey);
                 future.complete(null);
@@ -253,8 +282,8 @@ public class ConfigRefresher {
                             MAX_RETRY, binding.configKey, e);
                     AuditLogger.logFailure(properties.getNamespace(), binding.configKey, source,
                             "重试 " + MAX_RETRY + " 次后仍失败: " + e.getMessage());
-                    // 即使最终失败也 complete，不阻塞回调触发
-                    future.complete(null);
+                    future.completeExceptionally(new ConfigRefreshException(
+                            "刷新配置失败，已达最大重试次数: key=" + binding.configKey, e));
                 }
             }
         });
@@ -298,6 +327,9 @@ public class ConfigRefresher {
      *           保持同一维度，才能正确判断密文是否发生变化。
      *           若此处误用 {@code getSecure()} 返回明文，则明文与密文永远不等，
      *           导致加密配置每次刷新都被误判为"值已变化"，变化检测完全失效。
+     * <p>
+     * static 字段：{@code bean} 为 {@code null}，使用 {@code field.get(null)}（Java 反射规范）；
+     *              实例字段：使用 {@code field.get(bean)}。
      */
     private String readOldValue(Object bean, Field field, boolean isSecure, String configKey) {
         if (isSecure) {
@@ -306,7 +338,9 @@ public class ConfigRefresher {
             catch (Exception ignored) { return null; }
         }
         try {
-            // field.setAccessible 已在索引构建时预先调用
+            // field.setAccessible 已在索引构建时预先调用。
+            // static 字段 bean 为 null，field.get(null) 是 Java 反射规范的正确用法；
+            // 实例字段 bean 为 Bean 实例，field.get(bean) 读取实例字段值。
             Object oldObj = field.get(bean);
             if (oldObj == null) return null;
             // 基础类型 / String 直接转字符串，与 Redis 存储格式一致
@@ -319,6 +353,20 @@ public class ConfigRefresher {
             return objectMapper.writeValueAsString(oldObj);
         } catch (Exception ignored) {
             return null;
+        }
+    }
+
+    private String rootCauseMessage(Throwable throwable) {
+        Throwable current = throwable;
+        while (current.getCause() != null) {
+            current = current.getCause();
+        }
+        return current.getMessage() != null ? current.getMessage() : current.getClass().getSimpleName();
+    }
+
+    static class ConfigRefreshException extends RuntimeException {
+        ConfigRefreshException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 }

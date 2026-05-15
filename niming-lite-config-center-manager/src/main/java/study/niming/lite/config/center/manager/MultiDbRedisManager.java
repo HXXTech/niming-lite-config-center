@@ -104,6 +104,21 @@ public class MultiDbRedisManager {
     }
 
     /**
+     * 在指定 DB 中仅当 key 不存在时写入 key-value。
+     * <p>
+     * 通过 Redis 原生命令 {@code SETNX} 保证原子性，可正确覆盖多实例并发场景。
+     *
+     * @return true 表示本次写入成功；false 表示 key 已存在
+     */
+    public boolean setIfAbsentToDb(int db, String key, String value) {
+        Boolean result = redisTemplate.execute((org.springframework.data.redis.core.RedisCallback<Boolean>) connection -> {
+            connection.select(db);
+            return connection.setNX(key.getBytes(), value.getBytes());
+        });
+        return Boolean.TRUE.equals(result);
+    }
+
+    /**
      * 在指定 DB 中通过 Pipeline 批量写入多个 key-value，所有写操作在同一次网络往返中完成。
      * <p>
      * 适用于需要原子性批量写入的场景（如 CEK 轮转 + 重新加密配置同步落盘）。

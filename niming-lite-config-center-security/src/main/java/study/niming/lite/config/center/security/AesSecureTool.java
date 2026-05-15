@@ -24,6 +24,13 @@ public class AesSecureTool {
     private static final String TRANSFORMATION = "AES/CBC/PKCS5Padding";
     private static final int IV_LENGTH = 16;
     private static final String CIPHER_VERSION = "v1";
+    /**
+     * 密文各段之间的分隔符。
+     * <p>
+     * <b>安全约束</b>：必须选用 Base64 字符集（{@code A-Z a-z 0-9 + / =}）之外的字符，
+     * 否则 {@link #decrypt} 中的 {@code split(SEPARATOR, 3)} 会误分割 IV 或密文部分，
+     * 导致解密失败或安全漏洞。当前使用 {@code ":"} 满足此约束。
+     */
     private static final String SEPARATOR = ":";
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();

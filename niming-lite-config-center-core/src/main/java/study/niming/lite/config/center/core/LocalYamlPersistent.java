@@ -6,9 +6,11 @@ import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.Yaml;
 import study.niming.lite.config.center.api.ConfigPersistent;
 
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -48,6 +50,18 @@ public class LocalYamlPersistent implements ConfigPersistent {
      * 允许多个线程同时读，写操作独占。
      */
     private final ReadWriteLock lock = new ReentrantReadWriteLock();
+
+    /**
+     * 写入用 DumperOptions（BLOCK 风格）。
+     * <p>
+     * {@link DumperOptions} 本身无状态，可安全复用；
+     * 但 {@link Yaml} 实例<b>非线程安全</b>，不可跨线程共享，每次使用时须 {@code new Yaml(WRITER_OPTIONS)}。
+     */
+    private static final DumperOptions WRITER_OPTIONS;
+    static {
+        WRITER_OPTIONS = new DumperOptions();
+        WRITER_OPTIONS.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
+    }
 
     public LocalYamlPersistent(String cacheDir) {
         this.cacheDir = Paths.get(cacheDir);
@@ -105,8 +119,7 @@ public class LocalYamlPersistent implements ConfigPersistent {
                 return null;
             }
             try (InputStream is = Files.newInputStream(filePath)) {
-                Yaml yaml = new Yaml();
-                Map<String, Object> data = yaml.load(is);
+                Map<String, Object> data = new Yaml().load(is);
                 if (data == null) return null;
                 Map<String, Object> nsMap = (Map<String, Object>) data.get(namespace);
                 if (nsMap == null) return null;
@@ -134,8 +147,7 @@ public class LocalYamlPersistent implements ConfigPersistent {
             // 读取已有内容
             if (Files.exists(filePath)) {
                 try (InputStream is = Files.newInputStream(filePath)) {
-                    Yaml yaml = new Yaml();
-                    Map<String, Object> existing = yaml.load(is);
+                    Map<String, Object> existing = new Yaml().load(is);
                     if (existing != null) {
                         data.putAll(existing);
                     }
@@ -150,11 +162,10 @@ public class LocalYamlPersistent implements ConfigPersistent {
             nsMap.put(key, value);
 
             // 先写临时文件，再原子 rename，防止写入中途崩溃产生损坏文件
-            DumperOptions options = new DumperOptions();
-            options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
-            Yaml yaml = new Yaml(options);
-            try (FileWriter writer = new FileWriter(tmpPath.toFile())) {
-                yaml.dump(data, writer);
+            // 显式指定 UTF-8，避免 Windows 平台默认编码（GBK）导致中文配置值乱码
+            try (Writer writer = new OutputStreamWriter(
+                    Files.newOutputStream(tmpPath), StandardCharsets.UTF_8)) {
+                new Yaml(WRITER_OPTIONS).dump(data, writer);
             }
             // ATOMIC_MOVE：要么旧文件完整，要么新文件完整，不存在中间状态
             Files.move(tmpPath, filePath, StandardCopyOption.REPLACE_EXISTING,
@@ -179,8 +190,7 @@ public class LocalYamlPersistent implements ConfigPersistent {
 
             Map<String, Object> data;
             try (InputStream is = Files.newInputStream(filePath)) {
-                Yaml yaml = new Yaml();
-                data = yaml.load(is);
+                data = new Yaml().load(is);
             } catch (IOException e) {
                 log.warn("删除本地缓存条目时读取文件失败: {} key={}", filePath, key, e);
                 return;
@@ -190,13 +200,14 @@ public class LocalYamlPersistent implements ConfigPersistent {
             Map<String, Object> nsMap = (Map<String, Object>) data.get(namespace);
             if (nsMap != null) {
                 nsMap.remove(key);
+                if (nsMap.isEmpty()) {
+                    data.remove(namespace);
+                }
             }
 
-            DumperOptions options = new DumperOptions();
-            options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
-            Yaml writeYaml = new Yaml(options);
-            try (FileWriter writer = new FileWriter(tmpPath.toFile())) {
-                writeYaml.dump(data, writer);
+            try (Writer writer = new OutputStreamWriter(
+                    Files.newOutputStream(tmpPath), StandardCharsets.UTF_8)) {
+                new Yaml(WRITER_OPTIONS).dump(data, writer);
             }
             Files.move(tmpPath, filePath, StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE);

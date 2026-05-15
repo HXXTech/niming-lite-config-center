@@ -27,6 +27,15 @@ public interface CekStore {
     void set(String key, String value);
 
     /**
+     * 仅当 Key 不存在时写入 Key-Value 对。
+     *
+     * @param key   完整存储 Key（含 namespace 前缀）
+     * @param value 待存储的字符串值
+     * @return {@code true} 表示本实例完成了初始化写入；{@code false} 表示 Key 已存在，未执行写入
+     */
+    boolean setIfAbsent(String key, String value);
+
+    /**
      * 判断指定 Key 是否存在。
      *
      * @param key 完整存储 Key（含 namespace 前缀）

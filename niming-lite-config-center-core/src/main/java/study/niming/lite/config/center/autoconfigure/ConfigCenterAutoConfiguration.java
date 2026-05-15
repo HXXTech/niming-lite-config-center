@@ -24,6 +24,7 @@ import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import study.niming.lite.config.center.api.ConfigContext;
+import study.niming.lite.config.center.core.ConfigContextImpl;
 import study.niming.lite.config.center.api.ConfigPersistent;
 import study.niming.lite.config.center.core.*;
 import study.niming.lite.config.center.security.CekManager;
@@ -82,9 +83,18 @@ public class ConfigCenterAutoConfiguration
     @Bean
     @ConditionalOnMissingBean(name = "configCenterRedisConnectionFactory")
     public RedisConnectionFactory configCenterRedisConnectionFactory(
-            @Qualifier("configCenterSystemRedisConnectionFactory") RedisConnectionFactory configCenterSystemRedisConnectionFactory) {
+            @Qualifier("configCenterSystemRedisConnectionFactory") RedisConnectionFactory configCenterSystemRedisConnectionFactory,
+            @Qualifier("configCenterObjectMapper") ObjectMapper configCenterObjectMapper) {
 
-        int businessDb = resolveDbFromSystemRedis(configCenterSystemRedisConnectionFactory);
+        int businessDb;
+        try {
+            businessDb = resolveDbFromSystemRedis(configCenterSystemRedisConnectionFactory, configCenterObjectMapper);
+        } catch (RuntimeException e) {
+            // 准入校验失败时立即清零密码，避免密码 char[] 在堆中长期驻留
+            properties.wipePassword();
+            throw e;
+        }
+
         String password = properties.getRedisPasswordAsString();
 
         LettuceClientConfiguration clientConfig = LettuceClientConfiguration.builder()
@@ -92,25 +102,28 @@ public class ConfigCenterAutoConfiguration
                 .build();
 
         LettuceConnectionFactory factory;
-        if ("sentinel".equalsIgnoreCase(properties.getRedisMode())) {
-            factory = new LettuceConnectionFactory(
-                    buildSentinelConfig(properties.getRedisSentinelMaster(),
-                            properties.getRedisSentinelNodes(), businessDb, password),
-                    clientConfig);
-        } else {
-            RedisStandaloneConfiguration redisConfig = new RedisStandaloneConfiguration();
-            redisConfig.setHostName(properties.getRedisHost());
-            redisConfig.setPort(properties.getRedisPort());
-            redisConfig.setDatabase(businessDb);
-            if (password != null && !password.isEmpty()) {
-                redisConfig.setPassword(password);
+        try {
+            if ("sentinel".equalsIgnoreCase(properties.getRedisMode())) {
+                factory = new LettuceConnectionFactory(
+                        buildSentinelConfig(properties.getRedisSentinelMaster(),
+                                properties.getRedisSentinelNodes(), businessDb, password),
+                        clientConfig);
+            } else {
+                RedisStandaloneConfiguration redisConfig = new RedisStandaloneConfiguration();
+                redisConfig.setHostName(properties.getRedisHost());
+                redisConfig.setPort(properties.getRedisPort());
+                redisConfig.setDatabase(businessDb);
+                if (password != null && !password.isEmpty()) {
+                    redisConfig.setPassword(password);
+                }
+                factory = new LettuceConnectionFactory(redisConfig, clientConfig);
             }
-            factory = new LettuceConnectionFactory(redisConfig, clientConfig);
+            factory.afterPropertiesSet();
+        } finally {
+            // 无论连接建立成功还是失败，均立即清零密码，减少密码在堆中的暴露时间
+            properties.wipePassword();
         }
-        factory.afterPropertiesSet();
 
-        // 建立连接后清零密码
-        properties.wipePassword();
         log.info("配置中心 Redis 连接已建立: mode={}, env={}, DB={}",
                 properties.getRedisMode(), properties.getEnv(), businessDb);
         return factory;
@@ -124,12 +137,18 @@ public class ConfigCenterAutoConfiguration
      * <p>
      * 找不到匹配的 env 条目（未注册、env 不符、status=disabled）时直接快速失败，
      * 不做任何降级，防止应用连错 DB。
+     * <p>
+     * 此方法同时完成准入校验（status、assignedDb 合法性），
+     * 调用方无需再单独执行准入校验。
      *
      * @param systemFactory DB0 连接工厂
+     * @param mapper        配置中心共享 ObjectMapper，由调用方通过方法参数注入，
+     *                      避免在方法内部通过 {@code applicationContext.getBean} 查找，
+     *                      消除冗余的 {@code containsBean} 判断
      * @return 当前应用在当前 env 下分配的业务 DB 编号
      * @throws IllegalStateException 准入记录不存在、env 未注册、已禁用、assignedDb 为 DB0 时
      */
-    private int resolveDbFromSystemRedis(RedisConnectionFactory systemFactory) {
+    private int resolveDbFromSystemRedis(RedisConnectionFactory systemFactory, ObjectMapper mapper) {
         String namespace = properties.getNamespace();
         String env       = properties.getEnv();
         String appKey    = "config-center:app:" + namespace;
@@ -154,7 +173,7 @@ public class ConfigCenterAutoConfiguration
 
         try {
             java.util.List<Map<String, Object>> entries =
-                    new ObjectMapper().readValue(json,
+                    mapper.readValue(json,
                         new com.fasterxml.jackson.core.type.TypeReference<java.util.List<Map<String, Object>>>() {});
 
             // 按 namespace+env 精确匹配条目
@@ -390,11 +409,13 @@ public class ConfigCenterAutoConfiguration
 
     @Bean
     @ConditionalOnMissingBean
-    public ConfigRefresher configRefresher(ConfigContext configContext,
+    public ConfigRefresher configRefresher(ConfigContextImpl configContext,
                                            ConfigInjector configInjector,
                                            BeanConfigIndex beanConfigIndex,
                                            @Qualifier("configCenterObjectMapper") ObjectMapper configCenterObjectMapper) {
-        return new ConfigRefresher(configContext, configInjector, properties, beanConfigIndex, configCenterObjectMapper);
+        // StaticConfigIndex 由 BeanConfigIndex 内部管理，通过 getStaticConfigIndex() 获取
+        return new ConfigRefresher(configContext, configInjector, properties,
+                beanConfigIndex, beanConfigIndex.getStaticConfigIndex(), configCenterObjectMapper);
     }
 
     // ── 应用注册 ──────────────────────────────────────────────────────────────
@@ -425,11 +446,19 @@ public class ConfigCenterAutoConfiguration
     public RedisKeyListener redisKeyListener(ConfigRefresher configRefresher,
                                               RedisMessageListenerContainer redisMessageListenerContainer,
                                               @Qualifier("configCenterRedisConnectionFactory") RedisConnectionFactory configCenterRedisConnectionFactory) {
-        // 从业务连接工厂中取出实际使用的 DB 编号（方案 B 下由 resolveDbFromSystemRedis 动态解析）
-        int redisDb = 0;
-        if (configCenterRedisConnectionFactory instanceof LettuceConnectionFactory) {
-            redisDb = ((LettuceConnectionFactory) configCenterRedisConnectionFactory).getDatabase();
+        // 从业务连接工厂中取出实际使用的 DB 编号（方案 B 下由 resolveDbFromSystemRedis 动态解析）。
+        // 必须精确获取 DB 编号，Keyspace 通知的订阅频道格式为 "__keyevent@{db}__:set"，
+        // DB 编号错误会导致订阅到错误的 DB，配置变更通知完全失效。
+        // 若将来替换为非 Lettuce 实现，此处会快速失败，提示开发者适配新的获取方式，
+        // 而非静默回退为 DB0（系统保留库），产生难以排查的运行时问题。
+        if (!(configCenterRedisConnectionFactory instanceof LettuceConnectionFactory)) {
+            throw new IllegalStateException(
+                    "配置中心初始化失败：不支持的 RedisConnectionFactory 类型 ["
+                    + configCenterRedisConnectionFactory.getClass().getName()
+                    + "]，无法获取业务 DB 编号用于 Keyspace 通知订阅。"
+                    + "当前仅支持 LettuceConnectionFactory，如需使用其他实现请自行扩展。");
         }
+        int redisDb = ((LettuceConnectionFactory) configCenterRedisConnectionFactory).getDatabase();
         RedisKeyListener listener = new RedisKeyListener(
                 configRefresher, properties, redisMessageListenerContainer, redisDb);
         listener.start();
@@ -476,9 +505,8 @@ public class ConfigCenterAutoConfiguration
 
         // 前置校验：namespace 不能为空
         validateNamespace();
-
-        // 前置校验：应用准入（硬校验，未注册则拒绝启动）
-        validateAppRegistration();
+        // 注意：应用准入校验（status、assignedDb 合法性）已在 configCenterRedisConnectionFactory
+        // Bean 初始化时由 resolveDbFromSystemRedis() 完成，此处无需重复校验。
 
         log.info("配置中心初始化，namespace={}, env={}, redisMode={}",
                 properties.getNamespace(), properties.getEnv(), properties.getRedisMode());
@@ -487,19 +515,32 @@ public class ConfigCenterAutoConfiguration
         BeanConfigIndex index = applicationContext.getBean(BeanConfigIndex.class);
         List<Object> annotatedBeans = index.build(applicationContext);
 
-        // 仅对有注解的 Bean 执行注入，无需再遍历全量 Bean
+        // 仅对有注解的 Bean 执行实例字段注入，无需再遍历全量 Bean
         ConfigInjector injector = applicationContext.getBean(ConfigInjector.class);
         annotatedBeans.forEach(injector::inject);
 
-        // 字段注入完成后，触发所有 Holder 首次 rebuild，完成持有对象的初始构建
+        // static 字段属于类本身，与 Bean 实例无关，统一从索引中取出后注入。
+        // 索引阶段已去重，每个 static 字段只注入一次，不会随多个 Bean 实例重复注入。
+        index.getStaticConfigIndex().getAllBindings().forEach(injector::injectStatic);
+
+        // 字段注入完成后，触发所有 Holder 首次 rebuild，完成持有对象的初始构建。
+        // 任一 Holder 首次构建失败都应直接阻断启动，避免应用带着未初始化对象继续运行。
+        java.util.List<String> failedHolders = new java.util.ArrayList<>();
         index.getHolderBeans().forEach(holder -> {
             try {
                 holder.rebuild();
                 log.debug("Holder 首次 rebuild 完成: {}", holder.getClass().getSimpleName());
             } catch (Exception e) {
-                log.error("Holder 首次 rebuild 失败: {}", holder.getClass().getSimpleName(), e);
+                String holderName = holder.getClass().getSimpleName();
+                String failureSummary = holderName + " -> " + rootCauseMessage(e);
+                failedHolders.add(failureSummary);
+                log.error("Holder 首次 rebuild 失败: {}", holderName, e);
             }
         });
+        if (!failedHolders.isEmpty()) {
+            throw new IllegalStateException("配置中心初始化失败：以下 Holder 首次 rebuild 失败: "
+                    + String.join(", ", failedHolders));
+        }
 
         // 启动校验
         applicationContext.getBean(ConfigChecker.class).check();
@@ -541,85 +582,16 @@ public class ConfigCenterAutoConfiguration
         }
     }
 
-    /**
-     * 应用准入校验（硬校验）。
-     * <p>
-     * 连接 DB0（系统保留库）查询 {@code config-center:app:{namespace}} 准入记录：
-     * <ul>
-     *   <li>记录不存在 → 启动失败，提示联系管理员注册</li>
-     *   <li>status 为 disabled → 启动失败，提示应用已被禁用</li>
-     *   <li>allowedEnvs 不包含当前 env → 启动失败，提示当前 env 未被授权</li>
-     *   <li>记录存在且 status 为 active 且 env 已授权 → 校验通过</li>
-     * </ul>
-     * 若 DB0 连接失败（Redis 不可达），同样拒绝启动，防止绕过准入校验。
-     *
-     * @throws IllegalStateException 准入校验未通过时
-     */
-    private void validateAppRegistration() {
-        String namespace = properties.getNamespace();
-        String env = properties.getEnv();
-        String appKey = "config-center:app:" + namespace;
-
-        StringRedisTemplate systemTemplate;
-        try {
-            systemTemplate = applicationContext.getBean(
-                    "configCenterSystemRedisTemplate", StringRedisTemplate.class);
-        } catch (Exception e) {
-            throw new IllegalStateException(
-                    "配置中心初始化失败：无法获取系统库 Redis 连接，准入校验无法执行。原因: " + e.getMessage());
+    private String rootCauseMessage(Throwable throwable) {
+        Throwable current = throwable;
+        while (current.getCause() != null && current.getCause() != current) {
+            current = current.getCause();
         }
-
-        String rawJson;
-        try {
-            rawJson = systemTemplate.opsForValue().get(appKey);
-        } catch (Exception e) {
-            throw new IllegalStateException(
-                    "配置中心初始化失败：连接 DB0（系统保留库）失败，无法完成应用准入校验。"
-                    + "请确认 Redis 连接配置正确且 DB0 可访问。原因: " + e.getMessage());
+        String message = current.getMessage();
+        if (message == null || message.trim().isEmpty()) {
+            return current.getClass().getSimpleName();
         }
-
-        if (rawJson == null || rawJson.trim().isEmpty()) {
-            throw new IllegalStateException(
-                    "配置中心初始化失败：应用 '" + namespace + "' 尚未在配置中心注册。"
-                    + "请联系管理员在管理后台（应用管理 Tab）完成注册后再启动。");
-        }
-
-        try {
-            // 准入记录格式：JSON 数组，每项含 env/assignedDb/status 等字段
-            java.util.List<java.util.Map<String, Object>> entries =
-                    new ObjectMapper().readValue(rawJson,
-                        new com.fasterxml.jackson.core.type.TypeReference<java.util.List<java.util.Map<String, Object>>>() {});
-
-            // 按 env 精确匹配条目
-            java.util.Map<String, Object> matched = null;
-            for (java.util.Map<String, Object> entry : entries) {
-                if (env.equalsIgnoreCase(String.valueOf(entry.getOrDefault("env", "")))) {
-                    matched = entry;
-                    break;
-                }
-            }
-
-            if (matched == null) {
-                throw new IllegalStateException(
-                        "配置中心初始化失败：应用 '" + namespace + "' 未注册环境 '" + env + "'。"
-                        + "请联系管理员在管理后台为该应用注册此环境后再启动。");
-            }
-
-            // 校验 status
-            String status = String.valueOf(matched.getOrDefault("status", "active"));
-            if ("disabled".equalsIgnoreCase(status)) {
-                throw new IllegalStateException(
-                        "配置中心初始化失败：应用 '" + namespace + "' 在环境 '" + env + "' 的准入已被禁用，无法接入配置中心。"
-                        + "请联系管理员重新启用后再启动。");
-            }
-
-            log.info("配置中心应用准入校验通过: namespace={}, env={}", namespace, env);
-        } catch (IllegalStateException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalStateException(
-                    "配置中心初始化失败：解析应用准入记录时出错，namespace='" + namespace + "'。原因: " + e.getMessage());
-        }
+        return current.getClass().getSimpleName() + ": " + message;
     }
 
     @Override

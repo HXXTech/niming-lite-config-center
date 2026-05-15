@@ -59,9 +59,10 @@
 | 模块 | artifactId | 职责 |
 |------|-----------|------|
 | 公共模块 | `niming-lite-config-center-common` | 共享数据模型 `ConfigMeta`、`DataType` 枚举，仅依赖 jackson-databind，无 Spring 依赖，可独立使用 |
-| 安全模块 | `niming-lite-config-center-security` | AES-256 加解密、CEK 管理，无 Spring 依赖，可独立使用 |
+| 安全模块 | `niming-lite-config-center-security` | AES-256 加解密、CEK 管理等核心安全能力，无 Spring 依赖，可独立使用 |
+| 安全工具模块 | `niming-lite-config-center-security-tool` | 可独立执行的命令行安全工具，依赖 security 模块，不由 core 传递引入 |
 | 核心模块 | `niming-lite-config-center-core` | Spring Boot Starter，配置注入、动态刷新、降级缓存 |
-| 管理后台 | `niming-lite-config-center-manager` | 独立 Spring Boot Web 应用，配置管理 UI 与 REST API |
+| 管理后台 | `niming-lite-config-center-manager` | 独立 Spring Boot Web 应用，配置管理 UI 与 REST API，并显式依赖 security-tool |
 
 ### 核心类职责
 
@@ -72,8 +73,10 @@
 | 自动装配 | `ConfigCenterAutoConfiguration` | Bean 注册、启动初始化、生命周期管理 |
 | 优先加载 | `ConfigCenterEnvironmentPostProcessor` | `@EagerValue` 在 Bean 初始化前注入 Environment |
 | 配置上下文 | `ConfigContextImpl` | 多源加载、内存缓存、Redis 熔断与探活，从 ConfigMeta 中提取 value 字段 |
-| Bean 索引 | `BeanConfigIndex` | 启动时预建 configKey→字段/回调 映射表 |
-| 配置注入 | `ConfigInjector` | 字段反射注入、类型转换，统一处理 `@ConfigValue`（含 `encrypted=true`） |
+| Bean 索引 | `BeanConfigIndex` | 启动时预建 configKey→字段/回调 映射表，支持实例字段和 static 字段 |
+| 配置索引接口 | `ConfigIndex` | 统一字段索引接口，由 `BeanConfigIndex`（实例字段）和 `StaticConfigIndex`（static 字段）实现 |
+| Static 索引 | `StaticConfigIndex` | 专门管理 `@ConfigValue` 标注的 static 字段绑定，static 字段永生无需清理 |
+| 配置注入 | `ConfigInjector` | 字段反射注入、类型转换，统一处理 `@ConfigValue`（含 `encrypted=true`），支持实例和 static 字段 |
 | 配置刷新 | `ConfigRefresher` | 索引驱动热更新、异步重试 |
 | 启动校验 | `ConfigChecker` | 必填配置存在性与类型校验 |
 | 本地缓存 | `LocalYamlPersistent` | YAML 降级缓存，原子写文件 |
@@ -177,11 +180,18 @@ niming:
 启动时一次性扫描所有 Bean，建立两张映射表：
 
 ```
-fieldIndex:   configKey → List<FieldBinding>   // 字段绑定
+fieldIndex:   configKey → List<FieldBinding>   // 实例字段绑定
+staticFieldIndex: configKey → List<FieldBinding>  // static 字段绑定（由 StaticConfigIndex 管理）
 callbackIndex: configKey → List<MethodBinding>  // 回调方法绑定
 ```
 
-`FieldBinding` 包含：Bean 实例、Field 对象（已预设 `setAccessible(true)`）、configKey、是否加密（取自 `@ConfigValue.encrypted()`）。
+`FieldBinding` 包含：Bean 实例（static 字段为 null）、Field 对象（已预设 `setAccessible(true)`）、configKey、是否加密（取自 `@ConfigValue.encrypted()`）、是否为 static 字段。
+
+**实例字段 vs static 字段处理**：
+- **实例字段**：通过 `WeakReference` 持有 Bean 实例，防止 prototype Bean 内存泄漏；定期清理已 GC 回收的 Bean 对应的绑定
+- **static 字段**：由 `StaticConfigIndex` 单独管理，不持有 Bean 引用，static 字段永生无需清理
+
+**扫描边界说明**：static 字段虽然不依赖 Bean 实例承载值，但其绑定关系仍然由 `BeanConfigIndex.build()` 在扫描 Spring 容器中的 Bean 时建立。因此，声明 `@ConfigValue static` 字段的类必须本身就是 Spring Bean（如 `@Component`、`@Configuration` 或由 `@Bean` 暴露）；若只是普通工具类或常量类且未进入 Spring 容器，则不会进入索引，后续 `StaticConfigIndex` 与 `ConfigRefresher` 也就无法完成注入与刷新。
 
 `AbstractConfigDrivenHolder` 子类的 `rebuild` 方法会自动注册为其所有 configKey 的内置回调，无需手动添加 `@OnConfigChanged`。
 
@@ -270,6 +280,8 @@ CEK 在 Redis 中的存储格式：Key = `{namespace}:cek:{version}`，Value = R
 - 配置列表接口使用 `SCAN` 游标迭代（`count=100`）替代 `KEYS *`，分散扫描开销，不阻塞 Redis 主线程
 
 ### 5.5 CEK 轮换流程
+
+`CekRotateTool`、`ConfigEncryptTool`、`RootKeyGenTool` 等命令行入口统一放在独立模块 `niming-lite-config-center-security-tool` 中。`niming-lite-config-center-security` 仅保留加解密与密钥管理核心能力，避免业务系统在仅引入 Starter 时获得可独立执行的工具入口。
 
 ```
 CekRotateTool 执行
@@ -449,7 +461,7 @@ ManagerApplication（端口 8081）
     │       └─ 管理端启动完成后，将 envDbMapping 写入 DB0（Key: config-center:env-db-mapping）
     │           此 Key 供 /api/nav 的 scan-dbs 逻辑自动合并 DB 扫描范围使用；
     │           客户端 Starter 不读取此 Key，而是直接从准入记录（config-center:app:{namespace}）
-    │           中按 namespace+env 精确查找 assignedDb（见 9.10 节）
+    │           中按 `namespace + env` 精确查找 `assignedDb`（见 9.10 节）
     │
     ├─ MultiDbRedisManager（跨 DB 操作）
     │       ├─ 按 DB 缓存 StringRedisTemplate
@@ -464,7 +476,7 @@ ManagerApplication（端口 8081）
 
 ### 9.2 Namespace / Env 动态切换
 
-`ManagerProperties` 的 `namespace` 和 `env` 字段提供 setter，`ConfigController` 在收到 `POST /api/context` 请求时直接修改实例字段，无需重启服务立即生效。后续所有 Redis 操作均通过 `ManagerProperties.buildRedisKey(key)` 构建 Key，自动使用最新的 namespace/env。
+`ManagerProperties` 的 `namespace` 和 `env` 字段提供 setter，`ConfigController` 在收到 `POST /api/context` 请求时直接修改实例字段，无需重启服务立即生效。后续所有 Redis 操作均通过 `ManagerProperties.buildRedisKey(key)` 构建 Key，自动使用最新的 `namespace` 和 `env`。
 
 ```java
 // 切换后 buildRedisKey 立即使用新值
@@ -475,12 +487,16 @@ public String buildRedisKey(String key) {
 
 ### 9.3 配置写入流程（save 接口）
 
-`POST /api/configs/save` 接口流程（key 通过请求体传递，避免含点号的 key 被 Spring MVC 路由截断）：
+`POST /api/configs/save` 接口流程（配置键通过请求体传递，避免含点号的 key 被 Spring MVC 路由截断；请求体中的 `key` 可为 `shortKey` 或完整 Redis key）：
 
 ```
 接收 {key, value, type, desc, encrypted}
     │
-    ├─ 校验 key 不为空
+    ├─ 校验配置键不为空
+    │
+    ├─ resolveFullConfigKey()：
+    │       - 若 `key` 为 `shortKey`，则补全为 `namespace:shortKey`
+    │       - 若 `key` 已是完整 Redis key，则直接透传
     │
     ├─ 若 encrypted=true：AesSecureTool.encrypt(value, cek) → cipherText
     │   否则：直接使用 value
@@ -524,7 +540,7 @@ public String buildRedisKey(String key) {
 **注册记录格式**：
 
 ```
-Key:   config-center:registry:{env}:{namespace}:{appName}:{instanceId}
+Redis key:   config-center:registry:{env}:{namespace}:{appName}:{instanceId}
 Value: {
   "appName": "my-app",
   "instanceId": "abc123",
@@ -588,12 +604,12 @@ online == true  且  (now - lastHeartbeat) ≤ 90_000ms
     │
     ├─ 逐条遍历 keys
     │       │
-    │       ├─ 从 sourceDb 读取源 ConfigMeta（源 key = sourceNamespace:key）
+    │       ├─ 从 sourceDb 读取源 ConfigMeta（源 Redis key = sourceNamespace:key）
     │       │       失败 → 记入 failed 列表，继续下一条
     │       │
-    │       ├─ 构建目标 key：targetNamespace:key（替换前缀）
+    │       ├─ 构建目标 Redis key：targetNamespace:key（替换前缀）
     │       │
-    │       ├─ 检查目标 key 是否已存在（从 targetDb 读取）
+    │       ├─ 检查目标 Redis key 是否已存在（从 targetDb 读取）
     │       │       已存在 + conflict="skip"  → 记入 skipped 列表
     │       │       已存在 + conflict="overwrite" → 取旧 version，新 ConfigMeta.version = oldVersion + 1
     │       │       不存在 → version = 1
@@ -620,7 +636,7 @@ online == true  且  (now - lastHeartbeat) ≤ 90_000ms
 
 ### 9.7 HTTP 方法约束
 
-管理后台所有接口仅使用 GET 和 POST，不使用 PUT、DELETE、PATCH 等方法，以兼容更多网络代理和防火墙策略。save/encrypt 接口的 key 通过请求体传递，避免含点号的 key（如 `alipay.mp.secret`）被 Spring MVC 识别为文件扩展名而截断。
+管理后台所有接口仅使用 GET 和 POST，不使用 PUT、DELETE、PATCH 等方法，以兼容更多网络代理和防火墙策略。save/encrypt 接口的配置键通过请求体传递，避免含点号的 key（如 `alipay.mp.secret`）被 Spring MVC 识别为文件扩展名而截断。
 
 | 语义 | 接口路径 | 方法 |
 |------|---------|------|
@@ -653,11 +669,11 @@ java \
 
 ### 9.9 单机模式 DB→env 反查机制（resolveEnvByDb）
 
-**问题背景**：单机模式下 Redis key 格式为 `{namespace}:{key}`，不含 env 信息。管理端在解密某个 DB 下的配置时，需要知道该 DB 对应的 env，才能正确拼接 `{namespace}-{env}-root.key` 文件名。
+**问题背景**：单机模式下 Redis key 格式为 `{namespace}:{shortKey}`，不含 `env` 信息。管理端在解密某个 DB 下的配置时，需要知道该 DB 对应的 `env`，才能正确拼接 `{namespace}-{env}-root.key` 文件名。与此同时，管理端新增/编辑配置的交互已改为只输入业务 key（本文统一称为 `shortKey`），让 `namespace` 对运维用户保持透明，因此后端还需要在写接口中兼容 `shortKey` 与完整 Redis key 两种传法。
 
-**根本原因**：以 DB5 中的 `mail-box` 应用为例，其准入记录中 `env=test`，对应 DB5。若管理端直接使用全局 env（如 `prod`），会尝试加载 `mail-box-prod-root.key`，而实际文件为 `mail-box-test-root.key`，导致解密失败。
+**根本原因**：以 DB5 中的 `mail-box` 应用为例，其准入记录中 `env=test`，对应 DB5。若管理端直接使用全局 `env`（如 `prod`），会尝试加载 `mail-box-prod-root.key`，而实际文件为 `mail-box-test-root.key`，导致解密失败。类似地，若写接口直接把 `shortKey` 当作 Redis key 落库，就会丢失 `namespace` 前缀，造成读写不一致。
 
-**解决方案**：在 `ManagerProperties` 中新增 `resolveEnvByDb(int db)` 方法，遍历 `envDbMapping`（Map<String, List<Integer>>）反查 env：
+**解决方案**：在 `ManagerProperties` 中新增 `resolveEnvByDb(int db)` 方法，遍历 `envDbMapping`（`Map<String, List<Integer>>`）反查 `env`；同时由 `ConfigController.resolveFullConfigKey(Map body)` 统一兼容配置键解析：当前端传入 `shortKey` 时，后端自动补全为完整 Redis key；当前端直接传入完整 Redis key 时，仍兼容旧调用方式。
 
 ```java
 public String resolveEnvByDb(int db) {
@@ -667,11 +683,20 @@ public String resolveEnvByDb(int db) {
         .findFirst()
         .orElse(this.env);  // 找不到时返回全局 env 兜底
 }
+
+private String resolveFullConfigKey(Map<String, Object> body) {
+    String key = parseRequiredString(body, "key");
+    if (key.contains(":")) {
+        return key;
+    }
+    String namespace = parseRequiredString(body, "namespace");
+    return namespace + ":" + key;
+}
 ```
 
-`ConfigController.getCekManagerForNamespace(int db, String namespace, String env)` 签名中的 `env` 参数即由此方法提供，按 `db:namespace:env` 三元组缓存 CekManager，确保不同 DB 下同名 namespace 的 CekManager 不会互相覆盖。
+`resolveFullConfigKey()` 用于 `/api/configs/save` 与 `/api/configs/encrypt` 两个写接口：当前端传完整 Redis key 时直接兼容旧调用方式；当前端只传 `shortKey` 时，后端基于请求体中的 `namespace` 自动补全为完整 Redis key，从而保持 `namespace` 对界面用户透明。`ConfigController.getCekManagerForNamespace(int db, String namespace, String env)` 签名中的 `env` 参数仍由 `resolveEnvByDb` 或准入记录解析结果提供，按 `db:namespace:env` 三元组缓存 CekManager，确保不同 DB 下同名 `namespace` 的 CekManager 不会互相覆盖。
 
-**配置要求**：管理端 `application.yml` 中的 `env-db-mapping` 必须覆盖所有实际使用的 DB，包括非默认 DB（如 `dev: 5`）。缺少映射时 `resolveEnvByDb` 返回全局 env 兜底，可能导致 root.key 文件定位错误。
+**配置要求**：管理端 `application.yml` 中的 `env-db-mapping` 必须覆盖所有实际使用的 DB，包括非默认 DB（如 `dev: 5`）。缺少映射时 `resolveEnvByDb` 返回全局 `env` 兜底，可能导致 `root.key` 文件定位错误。
 
 ```yaml
 niming:
@@ -907,7 +932,85 @@ public class AlipayClientHolder extends AbstractConfigDrivenHolder<AlipayClient>
 
 ---
 
-## 十四、依赖说明
+## 十四、命令行工具
+
+安全模块（`niming-lite-config-center-security`）提供以下命令行工具，便于在 CI/CD 流程或脚本中使用：
+
+### 14.1 RootKeyGenTool（根密钥生成）
+
+**类路径**：`study.niming.lite.config.center.security.tool.RootKeyGenTool`
+
+生成符合安全要求的 32 字节随机根密钥文件，自动设置文件权限为 400（仅 POSIX 系统）。
+
+```bash
+java -cp niming-lite-config-center-security-*.jar \
+  study.niming.lite.config.center.security.tool.RootKeyGenTool \
+  --output /secure/root.key
+```
+
+**参数说明**：
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `--output, -o` | 是 | 根密钥输出文件路径 |
+
+### 14.2 ConfigEncryptTool（配置加密）
+
+**类路径**：`study.niming.lite.config.center.security.tool.ConfigEncryptTool`
+
+将明文加密为密文，明文通过环境变量传入，防止进程列表泄露。
+
+```bash
+# 明文通过环境变量传入
+export CONFIG_PLAIN_VALUE="your-secret-value"
+
+java -cp niming-lite-config-center-security-*.jar \
+  study.niming.lite.config.center.security.tool.ConfigEncryptTool \
+  --root-key-path /secure/root.key \
+  --value-env CONFIG_PLAIN_VALUE \
+  --namespace my-app \
+  --cek-version 1
+
+# 使用完毕后清除环境变量
+unset CONFIG_PLAIN_VALUE
+```
+
+**参数说明**：
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `--root-key-path` | 是 | 根密钥文件路径 |
+| `--value-env` | 是 | 包含明文的环境变量名 |
+| `--namespace` | 是 | 命名空间 |
+| `--cek-version` | 否 | CEK 版本号（默认：1） |
+
+### 14.3 CekRotateTool（CEK 轮换）
+
+**类路径**：`study.niming.lite.config.center.security.tool.CekRotateTool`
+
+定期轮换 CEK，自动完成新 CEK 生成、历史密文重加密。
+
+```bash
+java -cp niming-lite-config-center-security-*.jar \
+  study.niming.lite.config.center.security.tool.CekRotateTool \
+  --root-key-path /secure/root.key \
+  --redis-host 127.0.0.1 \
+  --redis-port 6379 \
+  --namespace my-app \
+  --current-version 1
+```
+
+**参数说明**：
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `--root-key-path` | 是 | 根密钥文件路径 |
+| `--redis-host` | 否 | Redis 主机地址（默认：127.0.0.1） |
+| `--redis-port` | 否 | Redis 端口（默认：6379） |
+| `--redis-password-env` | 否 | Redis 密码环境变量名 |
+| `--namespace` | 是 | 命名空间 |
+| `--current-version` | 是 | 当前 CEK 版本号 |
+
+---
+
+## 十五、依赖说明
 
 | 依赖 | 版本 | 说明 |
 |------|------|------|

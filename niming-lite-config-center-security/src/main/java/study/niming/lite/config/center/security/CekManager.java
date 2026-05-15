@@ -136,7 +136,9 @@ public class CekManager {
             log.debug("CEK 版本 {} 加载成功", version);
             return Arrays.copyOf(cekBytes, cekBytes.length);
         } finally {
-            // 根密钥由缓存管理，此处不清零（缓存到期后统一清零）
+            // loadRootKey() 返回的是缓存副本，调用方（此处）负责清零，
+            // 防止 decrypt/decode 抛出异常时根密钥副本残留在堆内存中
+            if (rootKey != null) Arrays.fill(rootKey, (byte) 0);
             if (cekBytes != null) Arrays.fill(cekBytes, (byte) 0);
         }
     }
@@ -182,13 +184,13 @@ public class CekManager {
     }
 
     /**
-     * 初始化：若存储后端中不存在当前版本 CEK，则自动生成并存储。
+     * 初始化：若存储后端中不存在当前版本 CEK，则自动生成并原子写入。
      */
     public void initIfAbsent() {
-        String storeKey = buildCekKey(currentVersion);
-        if (!cekStore.exists(storeKey)) {
-            log.info("CEK 版本 {} 不存在，自动初始化", currentVersion);
-            generateAndStoreCek(currentVersion);
+        if (generateAndStoreCek(currentVersion, true)) {
+            log.info("CEK 版本 {} 不存在，已完成自动初始化", currentVersion);
+        } else {
+            log.debug("CEK 版本 {} 已由其他实例初始化，复用现有 CEK", currentVersion);
         }
     }
 
@@ -199,6 +201,18 @@ public class CekManager {
      * @return 新 CEK 的存储 Key
      */
     public String generateAndStoreCek(int version) {
+        generateAndStoreCek(version, false);
+        return buildCekKey(version);
+    }
+
+    /**
+     * 生成 CEK 并存储。
+     *
+     * @param version      CEK 版本号
+     * @param onlyIfAbsent 为 true 时仅在 Key 不存在时原子写入，避免多实例并发初始化覆盖
+     * @return {@code true} 表示当前实例完成了写入；{@code false} 表示目标 Key 已存在
+     */
+    private boolean generateAndStoreCek(int version, boolean onlyIfAbsent) {
         byte[] newCek = new byte[CEK_LENGTH];
         byte[] rootKey = null;
         try {
@@ -208,12 +222,22 @@ public class CekManager {
             String cekBase64 = Base64.getEncoder().encodeToString(newCek);
             String cekCipherText = AesSecureTool.encrypt(cekBase64, rootKey);
             String storeKey = buildCekKey(version);
+            if (onlyIfAbsent) {
+                boolean written = cekStore.setIfAbsent(storeKey, cekCipherText);
+                if (written) {
+                    log.info("CEK 版本 {} 已原子初始化并存储，Key: {}", version, storeKey);
+                } else {
+                    log.debug("CEK 版本 {} 已存在，跳过重复初始化，Key: {}", version, storeKey);
+                }
+                return written;
+            }
             cekStore.set(storeKey, cekCipherText);
             log.info("CEK 版本 {} 已生成并存储，Key: {}", version, storeKey);
-            return storeKey;
+            return true;
         } finally {
             Arrays.fill(newCek, (byte) 0);
-            // 根密钥由缓存管理，此处不清零
+            // loadRootKey() 返回的是缓存副本，调用方（此处）负责清零
+            if (rootKey != null) Arrays.fill(rootKey, (byte) 0);
         }
     }
 
@@ -263,9 +287,10 @@ public class CekManager {
      * 否则调用 {@link RootKeyLoader#load()} 使用全局单一根密钥。
      * <p>
      * 缓存有效期 {@value #ROOT_KEY_CACHE_TTL_MS} ms，平衡安全性与 I/O 性能。
-     * 调用方不需要手动清零返回值（由缓存统一管理生命周期）。
+     * 每次调用均返回缓存的独立副本，调用方使用完毕后必须在 finally 块中清零，
+     * 防止异常路径下密钥副本残留在堆内存中。
      *
-     * @return 根密钥字节数组（缓存副本，调用方不得清零）
+     * @return 根密钥字节数组（缓存副本，调用方使用后必须清零）
      */
     private byte[] loadRootKey() {
         long now = System.currentTimeMillis();

@@ -21,9 +21,10 @@
 |------|-----------|------|
 | 父 POM | `niming-lite-config-center` | 多模块聚合，统一版本管理 |
 | 公共模块 | `niming-lite-config-center-common` | 共享数据模型：ConfigMeta、DataType，无 Spring 依赖 |
-| 安全模块 | `niming-lite-config-center-security` | AES-256 加解密、CEK 管理 |
+| 安全模块 | `niming-lite-config-center-security` | AES-256 加解密、CEK 管理等核心安全能力 |
+| 安全工具模块 | `niming-lite-config-center-security-tool` | 可独立执行的命令行安全工具，避免被业务 Starter 传递引入 |
 | 核心模块 | `niming-lite-config-center-core` | Spring Boot Starter，配置注入与动态刷新 |
-| 管理后台 | `niming-lite-config-center-manager` | 独立 Web 服务，提供配置管理 UI 与 REST API |
+| 管理后台 | `niming-lite-config-center-manager` | 独立 Web 服务，提供配置管理 UI 与 REST API，并显式依赖 security-tool |
 
 ---
 
@@ -40,7 +41,9 @@
 **US-01 普通配置注入**
 作为业务开发者，我希望通过一个注解就能把 Redis 中的配置值注入到 Bean 字段里，这样我就不需要手动读取 Redis 或解析字符串，可以像使用普通字段一样直接使用配置值。
 
-验收标准：在字段上标注 `@ConfigValue("key")`，应用启动后字段自动被赋值；支持 `String`、`Integer`、`Long`、`Boolean`、`Double`、`Float` 等常用类型；配置不存在且无默认值时启动失败并给出明确提示。
+验收标准：在字段上标注 `@ConfigValue("key")`，应用启动后字段自动被赋值；支持 `String`、`Integer`、`Long`、`Boolean`、`Double`、`Float` 等常用类型；支持实例字段和 `static` 字段注入；配置不存在且无默认值时启动失败并给出明确提示。
+
+> **static 字段注入说明**：`@ConfigValue` 支持标注在 `static` 字段上，框架通过 `StaticConfigIndex` 单独管理 static 字段绑定。static 字段属于类而非实例，不受 GC 影响，因此无需清理死条目。static 字段同样支持动态刷新，但字段必须声明为 `volatile` 以保证内存可见性；同时，声明该字段的类必须已经注册为 Spring Bean（如 `@Component`、`@Configuration` 或被 `@Bean` 创建），这样 `BeanConfigIndex.build()` 才能扫描到该字段并建立绑定关系。仅存在于普通工具类或未纳入 Spring 容器的类上的 `@ConfigValue static` 字段不会生效。
 
 **US-02 加密配置注入**
 作为业务开发者，我希望使用加密配置时和普通配置的用法完全一致，不需要在代码里手动解密，这样密钥管理逻辑就不会散落在业务代码中。
@@ -105,15 +108,63 @@
 
 验收标准：提供 `CekRotateTool` 命令行工具，自动完成新 CEK 生成、历史密文重加密、版本号提示更新全流程；轮换期间新旧版本 CEK 并存，最多兼容回退 2 个旧版本；滚动发布期间各实例均可正常解密。
 
+> **工具位置**：独立安全工具模块 `niming-lite-config-center-security-tool`（工具类：`study.niming.lite.config.center.security.tool.CekRotateTool`）
+> 
+> **使用示例**：
+> ```bash
+> java -cp niming-lite-config-center-security-tool-*.jar:niming-lite-config-center-security-*.jar \
+>   study.niming.lite.config.center.security.tool.CekRotateTool \
+>   --root-key-path /secure/root.key \
+>   --redis-host 127.0.0.1 \
+>   --redis-port 6379 \
+>   --namespace my-app \
+>   --current-version 1
+> ```
+
 **US-13 命令行加密工具**
 作为运维人员，我希望在不启动管理后台的情况下，也能通过命令行将明文加密为密文，便于在 CI/CD 流程或脚本中使用。
 
 验收标准：提供 `ConfigEncryptTool` 命令行工具；明文通过环境变量传入，不在命令行参数中直接传值，防止进程列表泄露；输出密文字符串可直接写入 Redis。
 
+> **工具位置**：独立安全工具模块 `niming-lite-config-center-security-tool`（工具类：`study.niming.lite.config.center.security.tool.ConfigEncryptTool`）
+>
+> **使用示例**：
+> ```bash
+> # 明文通过环境变量传入
+> export CONFIG_PLAIN_VALUE="your-secret-value"
+>
+> java -cp niming-lite-config-center-security-tool-*.jar:niming-lite-config-center-security-*.jar \
+>   study.niming.lite.config.center.security.tool.ConfigEncryptTool \
+>   --root-key-path /secure/root.key \
+>   --value-env CONFIG_PLAIN_VALUE \
+>   --namespace my-app \
+>   --cek-version 1
+>
+> # 使用完毕后清除环境变量
+> unset CONFIG_PLAIN_VALUE
+> ```
+
 **US-14 根密钥生成**
 作为运维人员，我希望有一个工具帮我生成符合安全要求的根密钥文件，不需要自己写脚本生成随机字节。
 
 验收标准：提供 `RootKeyGenTool` 命令行工具，生成 32 字节随机根密钥文件，自动设置文件权限为 400。
+
+> **工具位置**：独立安全工具模块 `niming-lite-config-center-security-tool`（工具类：`study.niming.lite.config.center.security.tool.RootKeyGenTool`）
+>
+> **使用示例**：
+> ```bash
+> java -cp niming-lite-config-center-security-tool-*.jar \
+>   study.niming.lite.config.center.security.tool.RootKeyGenTool \
+>   --output /secure/root.key
+> ```
+>
+> **输出示例**：
+> ```
+> [OK] 根密钥已生成: /secure/root.key
+> [INFO] 文件大小: 32 字节
+> [INFO] 权限已设置为 400（仅所有者可读）
+> [WARN] 请妥善保管此文件，不要提交到代码仓库！
+> ```
 
 ---
 
@@ -169,7 +220,7 @@
 **US-22 多环境配置隔离**
 作为运维人员，我希望生产、预发、测试环境的配置互相隔离，不会因为误操作修改了错误环境的配置。
 
-验收标准：不同环境使用同一 Redis 实例的不同 DB，DB 分配由管理端集中维护（写入 DB0 准入记录），客户端只需配置 `namespace`+`env`，无需配置 `redis-db`，Starter 启动时自动从 DB0 准入记录中按 namespace+env 查找 `assignedDb`；管理后台支持动态切换 namespace 和 env，切换后立即生效。
+验收标准：不同环境使用同一 Redis 实例的不同 DB，DB 分配由管理端集中维护（写入 DB0 准入记录），客户端只需配置 `namespace` 和 `env`，无需配置 `redis-db`，Starter 启动时自动从 DB0 准入记录中按 `namespace + env` 查找 `assignedDb`；管理后台支持动态切换 `namespace` 和 `env`，切换后立即生效。
 
 ---
 
@@ -178,12 +229,12 @@
 **US-23 配置列表查看**
 作为运维人员，我希望通过一个 Web 界面就能看到当前 namespace 下所有配置的完整信息，不需要登录服务器执行 redis-cli 命令。
 
-验收标准：展示 Key、Value（加密配置显示密文原文）、数据类型、说明、版本号、加密状态；使用 `SCAN` 游标迭代获取配置列表，不阻塞 Redis 主线程；支持按 Key 排序展示。
+验收标准：展示配置键、Value（加密配置显示密文原文）、数据类型、说明、版本号、加密状态；使用 `SCAN` 游标迭代获取配置列表，不阻塞 Redis 主线程；支持按配置键排序展示。
 
 **US-24 配置增删改**
 作为运维人员，我希望通过 Web 界面直接新增、编辑、删除配置项，不需要手动构建 JSON 写入 Redis。
 
-验收标准：支持填写 Key、Value、数据类型（type）和说明（desc）；保存时自动构建 ConfigMeta 结构并写入 Redis；版本号每次保存自动递增；`type=JSON` 时保存前进行严格 JSON 语法校验，非法 JSON（包括含全角逗号等非标准字符）被拒绝并给出提示。
+验收标准：支持填写配置键、Value、数据类型（type）和说明（desc）；保存时自动构建 ConfigMeta 结构并写入 Redis；版本号每次保存自动递增；`type=JSON` 时保存前进行严格 JSON 语法校验，非法 JSON（包括含全角逗号等非标准字符）被拒绝并给出提示。
 
 **US-25 加密配置管理**
 作为运维人员，我希望在管理后台就能完成加密配置的写入和明文查看，不需要在命令行和界面之间来回切换。
@@ -193,7 +244,7 @@
 **US-26 应用自动注册**
 作为业务开发者，我希望服务启动后自动向配置中心注册自身信息，这样运维人员无需手动维护应用列表，管理后台就能感知到哪些应用在使用配置中心，且历史下线记录也能保留以便管理后台更新配置。
 
-验收标准：Starter 初始化完成后向 Redis 写入注册记录（不设置 TTL，永久保留），Key 格式为 `config-center:registry:{env}:{namespace}:{appName}:{instanceId}`，Value 包含 appName、instanceId、IP、env、namespace、online、lastHeartbeat、startTime；后台线程每 30 秒更新 lastHeartbeat（不设置 TTL）；服务正常下线时通过 JVM ShutdownHook 将 `online` 字段置为 `false`，记录保留不删除；服务异常宕机时记录永久保留，管理后台根据心跳时间判断离线；注册功能可通过 `niming.lite.config.center.registry.enabled=false` 单独关闭。
+验收标准：Starter 初始化完成后向 Redis 写入注册记录（不设置 TTL，永久保留），Redis key 格式为 `config-center:registry:{env}:{namespace}:{appName}:{instanceId}`，Value 包含 appName、instanceId、IP、env、namespace、online、lastHeartbeat、startTime；后台线程每 30 秒更新 lastHeartbeat（不设置 TTL）；服务正常下线时通过 JVM ShutdownHook 将 `online` 字段置为 `false`，记录保留不删除；服务异常宕机时记录永久保留，管理后台根据心跳时间判断离线；注册功能可通过 `niming.lite.config.center.registry.enabled=false` 单独关闭。
 
 **US-27 应用感知与快速切换**
 作为运维人员，我希望管理后台能展示所有应用（含历史离线应用），并通过在线/离线状态区分，切换 namespace/env 时直接从列表选择，不需要凭记忆手动输入，这样能减少误操作、提升效率。
@@ -213,7 +264,7 @@
 **US-30 应用准入注册**
 作为运维人员，我希望在管理后台为每个应用显式分配接入资质（namespace、DB、env、root.key），未经注册的应用无法启动接入配置中心，这样可以管控哪些应用有权使用配置中心，防止未授权接入。
 
-验收标准：管理后台新增「应用管理」Tab，支持注册新应用（填写 namespace、env、分配 DB 编号、上传 root.key 文件、填写备注）；准入记录以 `config-center:app:{namespace}` 为 Key 存储在 DB0，Value 为 JSON 数组，每项包含 env、assignedDb、status（active/disabled）、createdAt、remark；同一 namespace 可注册多个 env 条目，每个 env 独立分配 DB；Starter 启动时在 `validateNamespace()` 之后新增 `validateAppRegistration()` 步骤，临时连接 DB0 查询准入记录，按 namespace+env 精确匹配，若不存在或 status 为 disabled 则启动失败并给出明确提示；准入校验失败时错误信息需包含 namespace/env 和联系管理员的提示；管理后台支持查看所有已注册应用列表、按 env 粒度禁用/启用应用（不删除配置）。
+验收标准：管理后台新增「应用管理」Tab，支持注册新应用（填写 `namespace`、`env`、分配 DB 编号、上传 `root.key` 文件、填写备注）；准入记录以 `config-center:app:{namespace}` 为 Redis key 存储在 DB0，Value 为 JSON 数组，每项包含 `env`、`assignedDb`、`status`（`active`/`disabled`）、`createdAt`、`remark`；同一 `namespace` 可注册多个 `env` 条目，每个 `env` 独立分配 DB；Starter 启动时在 `validateNamespace()` 之后新增 `validateAppRegistration()` 步骤，临时连接 DB0 查询准入记录，按 `namespace + env` 精确匹配，若不存在或 `status` 为 `disabled` 则启动失败并给出明确提示；准入校验失败时错误信息需包含 `namespace`/`env` 和联系管理员的提示；管理后台支持查看所有已注册应用列表、按 `env` 粒度禁用/启用应用（不删除配置）；管理端新增配置时，配置键输入框仅要求输入业务 key（下文统一称为 `shortKey`），`namespace` 对用户透明，保存时由前端自动补齐完整 Redis key（`namespace:shortKey`），后端再兼容 `shortKey` 与完整 Redis key 两种传法。
 
 **US-31 应用名称唯一性校验**
 作为运维人员，我希望同一 namespace 在同一 env 下不能被重复注册，这样可以避免因误操作导致多个应用共用同一套配置，产生配置污染或密钥冲突。
@@ -223,12 +274,12 @@
 **US-32 应用注册文件上传模式**
 作为运维人员，我希望在注册应用时可以直接上传 root.key 文件，而不是先用 Base64 编码再粘贴，这样操作更直观，也避免 Base64 转换出错。
 
-验收标准：管理后台「应用管理」Tab 通过文件选择器上传 root.key 文件；后端 `POST /api/admin/app/register-upload`（multipart/form-data）接口接收 namespace、env、assignedDb、rootKeyFile（二进制文件）、remark 字段；文件字节直接写入 `{root-key-dir}/{namespace}-{env}-root.key`，不经过 Base64 中转；准入记录以 env 条目数组格式写入 DB0。
+验收标准：管理后台「应用管理」Tab 通过文件选择器上传 `root.key` 文件；后端 `POST /api/admin/app/register-upload`（multipart/form-data）接口接收 `namespace`、`env`、`assignedDb`、`rootKeyFile`（二进制文件）、`remark` 字段；文件字节直接写入 `{root-key-dir}/{namespace}-{env}-root.key`，不经过 Base64 中转；准入记录以 `env` 条目数组格式写入 DB0。
 
 **US-33 管理端 env-db-mapping 配置**
 作为运维人员，我希望管理端能正确识别各 DB 对应的环境，这样在查看或操作跨 DB 的加密配置时，管理端能自动找到正确的 root.key 文件，不需要手动指定 env。
 
-验收标准：`ManagerProperties` 提供 `envDbMapping` 配置项（`Map<String, List<Integer>>`，一个 env 可对应多个 DB），默认值 prod→[1,2], staging→[3], test→[4,5], dev→[6]；可在 `application.yml` 中通过 `env-db-mapping` 覆盖；`ManagerProperties` 提供 `resolveEnvByDb(int db)` 方法，按 DB 编号反查 env 名称，找不到时返回全局 env 作为兜底；此配置项仅供管理端内部使用（注册应用时分配 DB、解密时反查 env），客户端 Starter 不读取此配置，而是直接从 DB0 准入记录中按 namespace+env 自动查找 `assignedDb`。
+验收标准：`ManagerProperties` 提供 `envDbMapping` 配置项（`Map<String, List<Integer>>`，一个 `env` 可对应多个 DB），默认值 prod→[1,2], staging→[3], test→[4,5], dev→[6]；可在 `application.yml` 中通过 `env-db-mapping` 覆盖；`ManagerProperties` 提供 `resolveEnvByDb(int db)` 方法，按 DB 编号反查 `env` 名称，找不到时返回全局 `env` 作为兜底；此配置项仅供管理端内部使用（注册应用时分配 DB、解密时反查 `env`），客户端 Starter 不读取此配置，而是直接从 DB0 准入记录中按 `namespace + env` 自动查找 `assignedDb`。
 
 ---
 
@@ -254,4 +305,4 @@
 
 ## 四、约束与边界
 
-配置存储后端固定为 Redis，不支持其他存储（可通过 `ConfigPersistent` 扩展接入自定义源）。加密算法固定为 AES-256-CBC，密文格式为 `v1:{Base64(IV)}:{Base64(CipherText)}`。根密钥文件必须为 32 字节，建议权限设置为 400。CEK 轮换期间最多兼容回退 2 个旧版本。定时同步和 Keyspace 监听为互补机制，建议同时启用。管理后台仅供内部运维使用，生产环境建议通过网络层（VPN/防火墙）限制访问，不要暴露到公网。Redis Value 统一存储为 `ConfigMeta` JSON 格式，推荐通过管理后台写入，直接用 redis-cli 写入时需自行构建完整 JSON。DB0 为系统保留库，业务配置从 DB1 开始分配，不可将业务 env 映射到 DB0。应用接入配置中心前必须由管理员在管理后台完成注册，未注册应用启动时将被硬拒绝。本项目不支持多实例并发写入场景，适合单实例或极少实例部署。
+配置存储后端固定为 Redis，不支持其他存储（可通过 `ConfigPersistent` 扩展接入自定义源）。加密算法固定为 AES-256-CBC，密文格式为 `v1:{Base64(IV)}:{Base64(CipherText)}`。根密钥文件必须为 32 字节，建议权限设置为 400。CEK 轮换期间最多兼容回退 2 个旧版本。定时同步和 Keyspace 监听为互补机制，建议同时启用。管理后台仅供内部运维使用，生产环境建议通过网络层（VPN/防火墙）限制访问，不要暴露到公网。Redis Value 统一存储为 `ConfigMeta` JSON 格式，推荐通过管理后台写入，直接用 redis-cli 写入时需自行构建完整 JSON。DB0 为系统保留库，业务配置从 DB1 开始分配，不可将业务 `env` 映射到 DB0。应用接入配置中心前必须由管理员在管理后台完成注册，未注册应用启动时将被硬拒绝。管理端写接口需兼容 `shortKey` 与完整 Redis key 两种传法：当请求体传入 `shortKey` 时，后端通过 `resolveFullConfigKey()` 结合 `namespace` 自动补全完整 Redis key；`env` 通过请求体或 DB 准入关系参与解析，但不要求用户手工写入到 key 中，从而保证 `namespace` 对界面用户保持透明。本项目不支持多实例并发写入场景，适合单实例或极少实例部署。

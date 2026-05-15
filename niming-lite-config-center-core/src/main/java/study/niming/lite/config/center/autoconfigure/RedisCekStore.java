@@ -28,6 +28,11 @@ public class RedisCekStore implements CekStore {
     }
 
     @Override
+    public boolean setIfAbsent(String key, String value) {
+        return Boolean.TRUE.equals(redisTemplate.opsForValue().setIfAbsent(key, value));
+    }
+
+    @Override
     public boolean exists(String key) {
         return Boolean.TRUE.equals(redisTemplate.hasKey(key));
     }

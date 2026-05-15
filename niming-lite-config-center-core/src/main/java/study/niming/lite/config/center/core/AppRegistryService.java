@@ -64,6 +64,12 @@ public class AppRegistryService {
     /** 当前实例唯一 ID，每次启动随机生成 */
     private final String instanceId = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
 
+    /**
+     * 服务启动时间，在 {@link #start()} 时记录一次，后续心跳复用，
+     * 避免每次 {@link #buildRegistryValue} 都写入当前时间导致 startTime 持续变化。
+     */
+    private Instant startTime;
+
     /** 当前实例注册的完整 Redis Key */
     private String registryKey;
 
@@ -85,9 +91,23 @@ public class AppRegistryService {
 
     /**
      * 启动注册：写入注册记录（无 TTL）到 DB0，启动心跳更新，注册 ShutdownHook。
+     * <p>
+     * namespace 或 env 为空时跳过注册，避免写入 {@code config-center:registry:null:null:xxx}
+     * 格式的无效 Key 污染 DB0，管理后台无法正确识别此类记录。
      */
     public void start() {
+        String namespace = properties.getNamespace();
+        String env       = properties.getEnv();
+        if (namespace == null || namespace.trim().isEmpty()) {
+            log.warn("配置中心应用注册跳过：namespace 未配置");
+            return;
+        }
+        if (env == null || env.trim().isEmpty()) {
+            log.warn("配置中心应用注册跳过：env 未配置");
+            return;
+        }
         try {
+            startTime = Instant.now();
             registryKey = buildRegistryKey();
             // 写入注册记录到 DB0（系统保留库），不设置 TTL，永久保留
             systemRedisTemplate.opsForValue().set(registryKey, buildRegistryValue(true));
@@ -106,7 +126,17 @@ public class AppRegistryService {
                     TimeUnit.SECONDS
             );
 
-            // JVM ShutdownHook：服务正常下线时将 online 置为 false，记录保留
+            // JVM ShutdownHook：服务正常下线时将 online 置为 false，记录保留。
+            //
+            // 与 Spring DisposableBean.destroy() 的执行顺序说明：
+            //   Spring 容器正常关闭时，destroy() 先被调用（停止心跳线程），
+            //   随后 JVM 执行 ShutdownHook，将注册记录标记为 offline。
+            //   两者顺序正确，不存在竞争问题。
+            //
+            // 已知限制（kill -9 / OOM 强制退出）：
+            //   JVM 被强制终止时 ShutdownHook 不会执行，注册记录无法被主动标记为 offline。
+            //   管理后台需依赖心跳超时（{@value #OFFLINE_THRESHOLD_SECONDS} 秒）来感知实例离线。
+            //   这是 JVM 进程模型的固有限制，无法在应用层完全规避，属于已知的设计权衡。
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 try {
                     systemRedisTemplate.opsForValue().set(registryKey, buildRegistryValue(false));
@@ -144,11 +174,9 @@ public class AppRegistryService {
     }
 
     private String buildRegistryKey() {
-        String appName = properties.getNamespace();
         return REGISTRY_KEY_PREFIX
                 + properties.getEnv() + ":"
                 + properties.getNamespace() + ":"
-                + appName + ":"
                 + instanceId;
     }
 
@@ -161,7 +189,7 @@ public class AppRegistryService {
         info.put("namespace",     properties.getNamespace());
         info.put("online",        online);
         info.put("lastHeartbeat", Instant.now().toEpochMilli());
-        info.put("startTime",     Instant.now().toString());
+        info.put("startTime",     startTime != null ? startTime.toString() : Instant.now().toString());
         try {
             return objectMapper.writeValueAsString(info);
         } catch (Exception e) {

@@ -33,7 +33,6 @@ public class ConfigController {
     private final StringRedisTemplate redisTemplate;
     private final MultiDbRedisManager multiDbManager;
     private final ManagerProperties properties;
-    private final CekManager cekManager;
     private final AppAdminService appAdminService;
 
     /** 按 "db:namespace" 缓存的 CekManager，避免跨 DB/namespace 解密时 CEK 找不到 */
@@ -42,12 +41,10 @@ public class ConfigController {
     public ConfigController(@Qualifier("managerRedisTemplate") StringRedisTemplate redisTemplate,
                             MultiDbRedisManager multiDbManager,
                             ManagerProperties properties,
-                            CekManager cekManager,
                             AppAdminService appAdminService) {
         this.redisTemplate = redisTemplate;
         this.multiDbManager = multiDbManager;
         this.properties = properties;
-        this.cekManager = cekManager;
         this.appAdminService = appAdminService;
     }
 
@@ -179,7 +176,9 @@ public class ConfigController {
      * 请求体字段：
      * <ul>
      *   <li>{@code db}        — 目标 Redis DB 编号（必填）</li>
-     *   <li>{@code key}       — 配置键，含 namespace 前缀（必填）</li>
+     *   <li>{@code key}       — 配置键；可传完整 Redis key，或仅传业务 shortKey（推荐）</li>
+     *   <li>{@code namespace} — key 为 shortKey 时必填，用于后端自动拼装完整 key</li>
+     *   <li>{@code env}       — 目标环境（可选，仅用于日志与 CEK/DB 解析）</li>
      *   <li>{@code value}     — 配置值（必填）</li>
      *   <li>{@code type}      — 数据类型，默认 STRING</li>
      *   <li>{@code desc}      — 配置说明（可选）</li>
@@ -191,7 +190,7 @@ public class ConfigController {
         try {
             int db = parseDb(body.get("db"));
             if (db == 0) return error("DB0 为系统保留库，不允许写入业务配置");
-            String key = parseRequiredString(body, "key");
+            String key = resolveFullConfigKey(body);
             String value = parseRequiredString(body, "value");
 
             DataType type = DataType.STRING;
@@ -515,7 +514,7 @@ public class ConfigController {
         try {
             int db = parseDb(body.get("db"));
             if (db == 0) return error("DB0 为系统保留库，不允许写入业务配置");
-            String key = parseRequiredString(body, "key");
+            String key = resolveFullConfigKey(body);
             String plainText = parseRequiredString(body, "plainText");
 
             // 按 key 所在的 db + namespace + env 选取对应的 CekManager，
@@ -1031,7 +1030,7 @@ public class ConfigController {
             data.put("namespace", properties.getNamespace());
             data.put("env", properties.getEnv());
             data.put("scanDbs", multiDbManager.getScanDbs());
-            data.put("cekVersion", cekManager.getCurrentVersion());
+            data.put("cekVersion", properties.getCek().getCurrentVersion());
             return ok(data);
         } catch (Exception e) {
             Map<String, Object> data = new LinkedHashMap<>();
@@ -1466,17 +1465,13 @@ public class ConfigController {
      *
      * @param db        CEK 所在的 Redis DB 编号
      * @param namespace 目标 namespace
-     * @param env       目标环境（如 prod、staging），用于精确匹配 root.key 文件；为 null 时按旧规则回退
+     * @param env       目标环境（如 prod、staging），用于精确匹配 root.key 文件
      * @return 对应的 CekManager
      */
     private CekManager getCekManagerForNamespace(int db, String namespace, String env) {
-        // 默认 namespace 且在默认 DB（0）时复用已有的 cekManager
-        if (db == 0 && properties.getNamespace().equals(namespace)) {
-            return cekManager;
-        }
         String cacheKey = db + ":" + namespace + ":" + (env != null ? env : "");
         return cekManagerCache.computeIfAbsent(cacheKey, k -> {
-            // 按 namespace + env 解析对应的根密钥路径（null 表示使用全局单一根密钥）
+            // 按 namespace + env 解析对应的根密钥路径
             String rootKeyPath = properties.resolveRootKeyPath(namespace, env);
             CekStore store = new MultiDbCekStoreAdapter(multiDbManager, db);
             // 从 Redis 探测该 namespace 实际存在的最大 CEK 版本号，避免轮转后仍用配置默认值
@@ -1520,6 +1515,28 @@ public class ConfigController {
     private String parseNsFromKey(String key) {
         if (key == null || !key.contains(":")) return properties.getNamespace();
         return key.substring(0, key.indexOf(':'));
+    }
+
+    /**
+     * 将前端传入的配置 key 解析为完整 Redis key。
+     * <p>
+     * 为了让 namespace / env 对用户透明，管理端允许前端只传业务 shortKey，
+     * 后端在拿到 namespace 后自动拼成 {@code namespace:shortKey}。
+     * 若调用方本身已传完整 key（包含冒号），则原样返回，兼容旧调用方式。
+     */
+    private String resolveFullConfigKey(Map<String, Object> body) {
+        String rawKey = parseRequiredString(body, "key");
+        if (rawKey.contains(":")) {
+            return rawKey;
+        }
+        String namespace = body.containsKey("namespace")
+                ? String.valueOf(body.get("namespace")).trim()
+                : properties.getNamespace();
+        if (namespace == null || namespace.isEmpty()) {
+            throw new IllegalArgumentException("namespace 不能为空");
+        }
+        return properties.buildKeyPrefix(namespace, body.containsKey("env") ? String.valueOf(body.get("env")).trim() : null)
+                + rawKey;
     }
 
     /**

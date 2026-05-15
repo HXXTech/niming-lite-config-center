@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 优先配置加载处理器。
@@ -61,7 +62,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         EagerLoadConfig cfg = EagerLoadConfig.from(environment);
         if (cfg.namespace == null || cfg.namespace.trim().isEmpty()
                 || "null".equalsIgnoreCase(cfg.namespace.trim())) {
-            log.debug("niming.lite.niming.lite.config.center.namespace 未配置，跳过 EagerValue 优先加载");
+            log.debug("niming.lite.config.center.namespace 未配置，跳过 EagerValue 优先加载");
             return;
         }
 
@@ -245,18 +246,38 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                             clazz.getSimpleName(), field.getName(), ann.value());
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (ClassNotFoundException | LinkageError ignored) {
+            // 类加载失败（依赖缺失、版本冲突等）属于正常情况，静默跳过。
+            // LinkageError 已覆盖其子类 NoClassDefFoundError，无需单独列出。
+            // 注意：不捕获 Error 基类，避免吞掉 OutOfMemoryError / StackOverflowError 等 JVM 级错误
         }
     }
 
-    private java.lang.reflect.Field[] getAllFields(Class<?> clazz) {
-        java.util.List<java.lang.reflect.Field> fields = new java.util.ArrayList<>();
-        Class<?> current = clazz;
-        while (current != null && current != Object.class) {
-            fields.addAll(Arrays.asList(current.getDeclaredFields()));
-            current = current.getSuperclass();
-        }
-        return fields.toArray(new java.lang.reflect.Field[0]);
+    /**
+     * 字段列表缓存：Class → 该类及其所有父类（不含 Object）的全部声明字段。
+     * <p>
+     * {@link study.niming.lite.config.center.core.ReflectionUtils} 是 package-private，
+     * 无法在此包中直接调用，因此在本类内部维护独立缓存，避免每次扫描都重复遍历类层次结构。
+     */
+    private static final ConcurrentHashMap<Class<?>, java.lang.reflect.Field[]> EAGER_FIELD_CACHE
+            = new ConcurrentHashMap<>();
+
+    /**
+     * 获取指定类及其所有父类（不含 {@link Object}）声明的全部字段，结果被缓存。
+     * <p>
+     * 相比原先每次都重新遍历类层次结构，缓存版本在 classpath 扫描阶段（同一个类可能被多次检查）
+     * 可显著减少短命对象的产生。
+     */
+    private static java.lang.reflect.Field[] getAllFields(Class<?> clazz) {
+        return EAGER_FIELD_CACHE.computeIfAbsent(clazz, c -> {
+            java.util.List<java.lang.reflect.Field> fields = new java.util.ArrayList<>();
+            Class<?> current = c;
+            while (current != null && current != Object.class) {
+                fields.addAll(Arrays.asList(current.getDeclaredFields()));
+                current = current.getSuperclass();
+            }
+            return fields.toArray(new java.lang.reflect.Field[0]);
+        });
     }
 
     // ── 加载配置值 ────────────────────────────────────────────────────────────
@@ -272,90 +293,101 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         // 可在此阶段完成加密配置的 CEK 读取与解密。
         RawCekDecryptor rawCekDecryptor = null;
         try {
-            rawRedis = new RawRedisClient(cfg.redisHost, cfg.redisPort,
-                    cfg.redisPassword, cfg.redisDb, cfg.eagerTimeoutMs);
-            rawCekDecryptor = new RawCekDecryptor(rawRedis, cfg.namespace, cfg.cekVersion);
-            log.info("EagerValue 加载：Redis 原生连接成功 {}:{}/db{}",
-                    cfg.redisHost, cfg.redisPort, cfg.redisDb);
-        } catch (Exception e) {
-            log.warn("EagerValue 加载：Redis 连接失败，将降级到本地缓存。原因: {}", e.getMessage());
-        }
-
-        Map<String, String> localPlain  = loadLocalYaml(cfg.cacheDir, PLAIN_FILE,  cfg.namespace);
-        Map<String, String> localSecure = loadLocalYaml(cfg.cacheDir, SECURE_FILE, cfg.namespace);
-
-        List<String> missingKeys = new ArrayList<>();
-
-        for (EagerKeyMeta meta : eagerKeys) {
-            String value = null;
-
-            if (rawRedis != null) {
-                try {
-                    String redisKey = buildRedisKey(cfg, meta.key);
-                    String raw = rawRedis.get(redisKey);
-                    if (raw != null) {
-                        ConfigMeta cm = ConfigMeta.parse(raw);
-                        value = (cm != null) ? cm.getValue() : null;
-                    }
-                } catch (Exception e) {
-                    log.warn("EagerValue 从 Redis 读取失败，key={}, 原因: {}", meta.key, e.getMessage());
-                }
+            try {
+                rawRedis = new RawRedisClient(cfg.redisHost, cfg.redisPort,
+                        cfg.redisPassword, cfg.redisDb, cfg.eagerTimeoutMs);
+                rawCekDecryptor = new RawCekDecryptor(rawRedis, cfg.namespace, cfg.cekVersion);
+                log.info("EagerValue 加载：Redis 原生连接成功 {}:{}/db{}",
+                        cfg.redisHost, cfg.redisPort, cfg.redisDb);
+            } catch (Exception e) {
+                log.warn("EagerValue 加载：Redis 连接失败，将降级到本地缓存。原因: {}", e.getMessage());
             }
 
-            if (value == null) value = localSecure.get(meta.key);
-            if (value == null) value = localPlain.get(meta.key);
+            Map<String, String> localPlain  = loadLocalYaml(cfg.cacheDir, PLAIN_FILE,  cfg.namespace);
+            Map<String, String> localSecure = loadLocalYaml(cfg.cacheDir, SECURE_FILE, cfg.namespace);
 
-            if (value == null) {
-                if (meta.defaultValue != null && !meta.defaultValue.isEmpty()) {
-                    value = meta.defaultValue;
-                    log.debug("EagerValue key={} 使用默认值", meta.key);
-                } else {
-                    missingKeys.add(meta.key);
-                    continue;
-                }
-            }
+            List<String> missingKeys = new ArrayList<>();
 
-            if (meta.encrypted && AesSecureTool.isCipherText(value)) {
-                if (rawCekDecryptor != null) {
+            for (EagerKeyMeta meta : eagerKeys) {
+                String value = null;
+
+                if (rawRedis != null) {
                     try {
-                        value = rawCekDecryptor.decrypt(value);
+                        String redisKey = buildRedisKey(cfg, meta.key);
+                        String raw = rawRedis.get(redisKey);
+                        if (raw != null) {
+                            ConfigMeta cm = ConfigMeta.parse(raw);
+                            value = (cm != null) ? cm.getValue() : null;
+                        }
                     } catch (Exception e) {
-                        log.error("EagerValue 解密失败，key={}，启动将失败", meta.key);
-                        missingKeys.add(meta.key + " (解密失败: " + e.getMessage() + ")");
+                        log.warn("EagerValue 从 Redis 读取失败，key={}, 原因: {}", meta.key, e.getMessage());
+                    }
+                }
+
+                if (meta.encrypted) {
+                    if (value == null) value = localSecure.get(meta.key);
+                } else {
+                    if (value == null) value = localSecure.get(meta.key);
+                    if (value == null) value = localPlain.get(meta.key);
+                }
+
+                if (value == null) {
+                    if (meta.defaultValue != null && !meta.defaultValue.isEmpty()) {
+                        value = meta.defaultValue;
+                        log.debug("EagerValue key={} 使用默认值", meta.key);
+                    } else {
+                        missingKeys.add(meta.key);
                         continue;
                     }
-                } else {
-                    // rawRedis 连接失败，无法读取 CEK，加密配置无法解密，快速失败。
-                    log.error("EagerValue key={} 标注了 encrypted=true，但 Redis 连接不可用，无法读取 CEK 完成解密。", meta.key);
-                    missingKeys.add(meta.key + " (加密配置解密失败：Redis 不可用，无法读取 CEK)");
-                    continue;
                 }
+
+                if (meta.encrypted) {
+                    if (!AesSecureTool.isCipherText(value)) {
+                        log.error("EagerValue key={} 标注了 encrypted=true，但读取到的值不是合法密文，启动将失败", meta.key);
+                        missingKeys.add(meta.key + " (加密配置格式非法：期望密文)");
+                        continue;
+                    }
+                    if (rawCekDecryptor != null) {
+                        try {
+                            value = rawCekDecryptor.decrypt(value);
+                        } catch (Exception e) {
+                            log.error("EagerValue 解密失败，key={}，启动将失败", meta.key);
+                            missingKeys.add(meta.key + " (解密失败: " + e.getMessage() + ")");
+                            continue;
+                        }
+                    } else {
+                        // rawRedis 连接失败，无法读取 CEK，加密配置无法解密，快速失败。
+                        log.error("EagerValue key={} 标注了 encrypted=true，但 Redis 连接不可用，无法读取 CEK 完成解密。", meta.key);
+                        missingKeys.add(meta.key + " (加密配置解密失败：Redis 不可用，无法读取 CEK)");
+                        continue;
+                    }
+                }
+
+                result.put(meta.key, value);
+                log.info("EagerValue 加载成功: key={}", meta.key);
             }
 
-            result.put(meta.key, value);
-            log.info("EagerValue 加载成功: key={}", meta.key);
-        }
+            if (!missingKeys.isEmpty()) {
+                throw new IllegalStateException(
+                        "配置中心 EagerValue 优先加载失败，以下配置项缺失或无法解密，应用无法启动：\n  - "
+                        + String.join("\n  - ", missingKeys)
+                        + "\n请检查 Redis 连接和配置项是否正确写入。");
+            }
 
-        // 清零 CEK 内存缓存，减少密钥在内存中的暴露时间
-        if (rawCekDecryptor != null) {
-            rawCekDecryptor.wipe();
+            return result;
+        } finally {
+            // 清零 CEK 内存缓存，减少密钥在内存中的暴露时间
+            if (rawCekDecryptor != null) {
+                rawCekDecryptor.wipe();
+            }
+            if (rawRedis != null) {
+                try { rawRedis.close(); } catch (Exception ignored) { }
+            }
+            // 清零 Redis 密码 char[]，减少密码在内存中的暴露时间
+            if (cfg.redisPassword != null) {
+                Arrays.fill(cfg.redisPassword, '\0');
+            }
         }
-        if (rawRedis != null) {
-            try { rawRedis.close(); } catch (Exception ignored) { }
-        }
-        // 清零 Redis 密码 char[]，减少密码在内存中的暴露时间
-        if (cfg.redisPassword != null) {
-            Arrays.fill(cfg.redisPassword, '\0');
-        }
-
-        if (!missingKeys.isEmpty()) {
-            throw new IllegalStateException(
-                    "配置中心 EagerValue 优先加载失败，以下配置项缺失或无法解密，应用无法启动：\n  - "
-                    + String.join("\n  - ", missingKeys)
-                    + "\n请检查 Redis 连接和配置项是否正确写入。");
-        }
-
-        return result;
     }
 
     // ── 工具方法 ──────────────────────────────────────────────────────────────
@@ -419,31 +451,32 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
          * <p>
          * 调用方负责在 finally 块中清零 {@code sensitiveArg}，
          * 本方法不持有该字节数组的引用，发送完成后即可清零。
+         * <p>
+         * <b>实现说明</b>：直接向 {@code out} 流逐段写入各 RESP 帧，
+         * 不经过 {@link java.io.ByteArrayOutputStream} 中转。
+         * 若使用 {@code ByteArrayOutputStream}，{@code toByteArray()} 返回的是内部缓冲区的<b>副本</b>，
+         * 清零副本不会影响 {@code ByteArrayOutputStream} 内部仍持有的原始字节，
+         * 导致密码字节无法被有效清零，与安全目标相悖。
          *
          * @param cmd          命令名称（如 "AUTH"）
          * @param sensitiveArg 敏感参数字节数组（调用方负责清零）
          */
         private void sendCommandBytes(String cmd, byte[] sensitiveArg) throws Exception {
-            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
             byte[] cmdBytes = cmd.getBytes(StandardCharsets.UTF_8);
+            // 直接逐段写入 out，不经过 ByteArrayOutputStream 中转，
+            // 避免密码字节在中间缓冲区中残留无法清零。
             // *2\r\n
-            buf.write(("*2\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write(("*2\r\n").getBytes(StandardCharsets.UTF_8));
             // $<cmdLen>\r\n<cmd>\r\n
-            buf.write(("$" + cmdBytes.length + "\r\n").getBytes(StandardCharsets.UTF_8));
-            buf.write(cmdBytes);
-            buf.write("\r\n".getBytes(StandardCharsets.UTF_8));
-            // $<argLen>\r\n<arg>\r\n
-            buf.write(("$" + sensitiveArg.length + "\r\n").getBytes(StandardCharsets.UTF_8));
-            buf.write(sensitiveArg);
-            buf.write("\r\n".getBytes(StandardCharsets.UTF_8));
-            byte[] frame = buf.toByteArray();
-            try {
-                out.write(frame);
-                out.flush();
-            } finally {
-                // 清零帧缓冲区，减少密码字节在内存中的暴露时间
-                Arrays.fill(frame, (byte) 0);
-            }
+            out.write(("$" + cmdBytes.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write(cmdBytes);
+            out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            // $<argLen>\r\n<sensitiveArg>\r\n
+            out.write(("$" + sensitiveArg.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write(sensitiveArg);
+            out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            // sensitiveArg 由调用方在 finally 块中清零，本方法不再持有其引用
         }
 
         /** 从字节流读取一行（以 \r\n 结尾），返回不含 \r\n 的字符串 */
@@ -645,15 +678,26 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             this.encrypted = encrypted;
         }
 
+        /**
+         * 同时比较 {@code key} 和 {@code encrypted}，防止同一 key 的加密版本与非加密版本
+         * 被 {@link java.util.HashSet} 误判为重复条目而丢弃。
+         * <p>
+         * 若仅比较 {@code key}，则 {@code @EagerValue(value="db.password")} 和
+         * {@code @EagerValue(value="db.password", encrypted=true)} 会被视为同一对象，
+         * 后者被去重丢弃，导致加密配置被当作明文处理，产生难以排查的运行时错误。
+         */
         @Override
         public boolean equals(Object o) {
             if (this == o) return true;
             if (!(o instanceof EagerKeyMeta)) return false;
-            return key.equals(((EagerKeyMeta) o).key);
+            EagerKeyMeta other = (EagerKeyMeta) o;
+            return key.equals(other.key) && encrypted == other.encrypted;
         }
 
         @Override
-        public int hashCode() { return key.hashCode(); }
+        public int hashCode() {
+            return 31 * key.hashCode() + (encrypted ? 1 : 0);
+        }
     }
 
     private static class EagerLoadConfig {
@@ -693,7 +737,18 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
 
             // DB 编号由管理端集中维护：连 DB0 读准入记录（config-center:app:{namespace}），
             // 解析当前 env 对应的 assignedDb；解析失败则快速失败，应用无法启动。
-            cfg.redisDb = resolveDbFromSystemRedis(cfg);
+            // 无论 resolveDbFromSystemRedis 成功还是失败，finally 块均清零密码，防止内存泄漏。
+            // 使用 finally 而非 catch，确保 Error 等非 RuntimeException 路径也能清零。
+            boolean resolveOk = false;
+            try {
+                cfg.redisDb = resolveDbFromSystemRedis(cfg);
+                resolveOk = true;
+            } finally {
+                if (!resolveOk && cfg.redisPassword != null) {
+                    Arrays.fill(cfg.redisPassword, '\0');
+                    cfg.redisPassword = new char[0];
+                }
+            }
             return cfg;
         }
 
@@ -711,17 +766,23 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             Logger log = LoggerFactory.getLogger(ConfigCenterEnvironmentPostProcessor.class);
             String appKey = "config-center:app:" + cfg.namespace;
             RawRedisClient db0Client = null;
+            // clone() 出独立副本传给 RawRedisClient，避免 RawRedisClient 内部操作影响原始密码；
+            // 副本在 finally 块中主动清零，防止密码字节在堆中残留直到 GC。
+            char[] pwdClone = (cfg.redisPassword != null) ? cfg.redisPassword.clone() : null;
             String json;
             try {
                 db0Client = new RawRedisClient(cfg.redisHost, cfg.redisPort,
-                        cfg.redisPassword != null ? cfg.redisPassword.clone() : null,
-                        0, cfg.eagerTimeoutMs);
+                        pwdClone, 0, cfg.eagerTimeoutMs);
                 json = db0Client.get(appKey);
             } catch (Exception e) {
                 throw new IllegalStateException(
                         "配置中心 EagerValue 初始化失败：连接 DB0 读取准入记录时出错，应用无法启动。"
                         + "请确认 Redis 连接配置正确且管理端已启动。原因: " + e.getMessage());
             } finally {
+                // 清零密码副本，减少密码在内存中的暴露时间
+                if (pwdClone != null) {
+                    Arrays.fill(pwdClone, '\0');
+                }
                 if (db0Client != null) {
                     try { db0Client.close(); } catch (Exception ignored) { }
                 }

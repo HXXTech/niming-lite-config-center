@@ -14,7 +14,6 @@ import org.springframework.core.env.Environment;
 import study.niming.lite.config.center.annotation.EagerValue;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 
 /**
@@ -175,10 +174,9 @@ public class EagerValueBeanPostProcessor
             return Double.parseDouble(value.trim());
         }
         // 复合对象：JSON 反序列化，保留完整泛型信息（如 List<Foo>、Map<String,Bar>）
+        // constructType 对 ParameterizedType 和普通 Class 均能正确处理，无需分支
         ObjectMapper mapper = objectMapper();
-        JavaType javaType = (genericType instanceof ParameterizedType)
-                ? mapper.getTypeFactory().constructType(genericType)
-                : mapper.getTypeFactory().constructType(targetType);
+        JavaType javaType = mapper.getTypeFactory().constructType(genericType);
         log.debug("EagerValue 字段使用 JSON 反序列化: bean 字段类型={}, key={}", javaType, key);
         return mapper.readValue(value.trim(), javaType);
     }

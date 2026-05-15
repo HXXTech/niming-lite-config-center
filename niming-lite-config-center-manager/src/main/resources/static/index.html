@@ -581,8 +581,9 @@
                 <input type="number" id="modalDb" min="0" max="15" value="0" placeholder="0">
             </div>
             <div class="form-row" style="flex:1">
-                <label>Key（不含 namespace 前缀）</label>
+                <label>Key（直接输入业务 Key）</label>
                 <input type="text" id="modalKey" placeholder="例如: app.timeout">
+                <div style="font-size:12px;color:#999;margin-top:6px">namespace / env 由当前选中的应用自动带出，无需手动填写前缀</div>
             </div>
         </div>
         <div class="form-row-inline">
@@ -1008,8 +1009,7 @@
         document.getElementById('modalTitle').textContent = '新增配置';
         document.getElementById('modalDb').value    = currentSel ? currentSel.db : 0;
         document.getElementById('modalDb').disabled = false;
-        document.getElementById('modalKey').value   = currentSel
-            ? (currentSel.namespace + ':' + currentSel.env + ':') : '';
+        document.getElementById('modalKey').value   = '';
         document.getElementById('modalKey').disabled  = false;
         document.getElementById('modalType').value    = 'STRING';
         document.getElementById('modalDesc').value    = '';
@@ -1026,7 +1026,7 @@
         document.getElementById('modalTitle').textContent  = '编辑配置';
         document.getElementById('modalDb').value           = db;
         document.getElementById('modalDb').disabled        = true;
-        document.getElementById('modalKey').value          = key;
+        document.getElementById('modalKey').value          = item.shortKey || key;
         document.getElementById('modalKey').disabled       = true;
         document.getElementById('modalType').value         = item.type || 'STRING';
         document.getElementById('modalDesc').value         = item.desc || '';
@@ -1041,27 +1041,31 @@
     }
 
     async function saveConfig() {
-        const dbVal   = document.getElementById('modalDb').value.trim();
-        const key     = document.getElementById('modalKey').value.trim();
-        const type    = document.getElementById('modalType').value;
-        const desc    = document.getElementById('modalDesc').value.trim();
-        const value   = document.getElementById('modalValue').value;
-        const encrypt = document.getElementById('modalEncrypt').checked;
+        const dbVal    = document.getElementById('modalDb').value.trim();
+        const shortKey = document.getElementById('modalKey').value.trim();
+        const type     = document.getElementById('modalType').value;
+        const desc     = document.getElementById('modalDesc').value.trim();
+        const value    = document.getElementById('modalValue').value;
+        const encrypt  = document.getElementById('modalEncrypt').checked;
 
-        if (dbVal === '') { showToast('DB 不能为空', 'error'); return; }
-        if (!key)         { showToast('Key 不能为空', 'error'); return; }
-        if (value === '') { showToast('Value 不能为空', 'error'); return; }
+        if (dbVal === '')   { showToast('DB 不能为空', 'error'); return; }
+        if (!shortKey)      { showToast('Key 不能为空', 'error'); return; }
+        if (value === '')   { showToast('Value 不能为空', 'error'); return; }
         const db = parseInt(dbVal, 10);
-        if (isNaN(db))    { showToast('DB 必须为整数', 'error'); return; }
+        if (isNaN(db))      { showToast('DB 必须为整数', 'error'); return; }
+
+        const key = editingKey || ((currentSel && currentSel.namespace)
+            ? (currentSel.namespace + ':' + shortKey)
+            : shortKey);
 
         try {
             let url, body;
             if (encrypt) {
                 url  = '/api/configs/encrypt';
-                body = { db: db, key: key, plainText: value, type: type, desc: desc };
+                body = { db: db, key: key, namespace: currentSel ? currentSel.namespace : '', env: currentSel ? currentSel.env : '', plainText: value, type: type, desc: desc };
             } else {
                 url  = '/api/configs/save';
-                body = { db: db, key: key, value: value, type: type, desc: desc, encrypted: false };
+                body = { db: db, key: key, namespace: currentSel ? currentSel.namespace : '', env: currentSel ? currentSel.env : '', value: value, type: type, desc: desc, encrypted: false };
             }
             const res  = await fetch(url, {
                 method: 'POST',

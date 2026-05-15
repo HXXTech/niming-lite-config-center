@@ -24,10 +24,16 @@
             <artifactId>niming-lite-config-center-common</artifactId>
         </dependency>
 
-        <!-- 依赖 security 模块（CEK 管理、加解密工具） -->
+        <!-- 依赖 security 模块（CEK 管理、加解密核心能力） -->
         <dependency>
             <groupId>study.niming</groupId>
             <artifactId>niming-lite-config-center-security</artifactId>
+        </dependency>
+
+        <!-- 独立的 security-tool 模块（命令行工具入口） -->
+        <dependency>
+            <groupId>study.niming</groupId>
+            <artifactId>niming-lite-config-center-security-tool</artifactId>
         </dependency>
 
         <!-- Spring Boot Web -->

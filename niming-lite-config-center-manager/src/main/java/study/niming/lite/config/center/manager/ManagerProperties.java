@@ -74,12 +74,10 @@ public class ManagerProperties {
     private Cek cek = new Cek();
 
     /**
-     * 按 namespace 隔离的根密钥目录。
+     * 应用 rootkey 存储目录。
      * <p>
-     * 设置后，manager 会为每个 namespace+env 在该目录下查找对应的根密钥文件，
+     * manager 仅在该目录下按 namespace+env 读写 rootkey 文件，
      * 命名规则为 {@code {namespace}-{env}-root.key}（如 {@code mail-box-prod-root.key}）。
-     * 若不存在，则依次回退到 {@code {namespace}.key}、{@code default.key}，
-     * 最终回退到 JVM 参数 {@code -Dconfig.root.key.path=} 指定的全局密钥。
      * <p>
      * 示例配置：
      * <pre>
@@ -88,11 +86,10 @@ public class ManagerProperties {
      * 对应目录结构：
      * <pre>
      * /secure/keys/
-     *   mail-box-prod-root.key      # mail-box 应用 prod 环境专属密钥
+     *   mail-box-prod-root.key
      *   mail-box-staging-root.key
      *   order-service-prod-root.key
      * </pre>
-     * 为空时退化为全局单一根密钥模式（由 JVM 参数 {@code -Dconfig.root.key.path=} 控制）。
      */
     private String rootKeyDir = "";
 
@@ -188,49 +185,24 @@ public class ManagerProperties {
     }
 
     /**
-     * 解析指定 namespace + env 对应的根密钥文件路径。
+     * 解析指定 namespace + env 对应的 rootkey 文件路径。
      * <p>
-     * 若 {@link #rootKeyDir} 已配置，则按以下优先级查找：
-     * <ol>
-     *   <li>{@code {rootKeyDir}/{namespace}-{env}-root.key}（新命名规则，优先）</li>
-     *   <li>{@code {rootKeyDir}/{namespace}.key}（旧命名规则，兼容回退）</li>
-     *   <li>{@code {rootKeyDir}/default.key}（通用回退）</li>
-     * </ol>
-     * 若均不存在，或 {@code rootKeyDir} 未配置，则返回 null（调用方退化为全局单一根密钥模式）。
+     * 仅支持当前命名规则：{@code {rootKeyDir}/{namespace}-{env}-root.key}。
+     * 文件不存在或 {@link #rootKeyDir} 未配置时返回 null。
      *
      * @param namespace 目标 namespace
-     * @param env       目标环境（如 prod、staging），为 null 时跳过新命名规则查找
-     * @return 根密钥文件绝对路径，或 null（表示使用全局单一根密钥）
+     * @param env       目标环境（如 prod、staging）
+     * @return rootkey 文件绝对路径；不存在时返回 null
      */
     public String resolveRootKeyPath(String namespace, String env) {
         if (rootKeyDir == null || rootKeyDir.trim().isEmpty()) {
             return null;
         }
-        String dir = rootKeyDir.trim();
-        // 优先：{namespace}-{env}-root.key
-        if (env != null && !env.trim().isEmpty()) {
-            java.nio.file.Path envKey = java.nio.file.Paths.get(dir, namespace + "-" + env.trim() + "-root.key");
-            if (java.nio.file.Files.exists(envKey)) {
-                return envKey.toString();
-            }
+        if (namespace == null || namespace.trim().isEmpty() || env == null || env.trim().isEmpty()) {
+            return null;
         }
-        // 回退：{namespace}.key（旧命名兼容）
-        java.nio.file.Path nsKey = java.nio.file.Paths.get(dir, namespace + ".key");
-        if (java.nio.file.Files.exists(nsKey)) {
-            return nsKey.toString();
-        }
-        // 回退：default.key
-        java.nio.file.Path defaultKey = java.nio.file.Paths.get(dir, "default.key");
-        if (java.nio.file.Files.exists(defaultKey)) {
-            return defaultKey.toString();
-        }
-        return null;
+        java.nio.file.Path envKey = java.nio.file.Paths.get(rootKeyDir.trim(), namespace + "-" + env.trim() + "-root.key");
+        return java.nio.file.Files.exists(envKey) ? envKey.toString() : null;
     }
 
-    /**
-     * 兼容旧调用方（不传 env），等价于 {@link #resolveRootKeyPath(String, String)} 传 null env。
-     */
-    public String resolveRootKeyPath(String namespace) {
-        return resolveRootKeyPath(namespace, null);
-    }
 }

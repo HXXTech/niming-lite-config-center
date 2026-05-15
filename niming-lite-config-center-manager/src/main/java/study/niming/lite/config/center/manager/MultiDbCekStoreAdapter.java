@@ -32,6 +32,11 @@ public class MultiDbCekStoreAdapter implements CekStore {
     }
 
     @Override
+    public boolean setIfAbsent(String key, String value) {
+        return multiDbManager.setIfAbsentToDb(db, key, value);
+    }
+
+    @Override
     public boolean exists(String key) {
         return multiDbManager.getFromDb(db, key) != null;
     }

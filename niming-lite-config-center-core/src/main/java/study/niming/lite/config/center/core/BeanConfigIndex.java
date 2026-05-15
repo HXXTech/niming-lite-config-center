@@ -27,9 +27,26 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <p>
  * 加密配置通过 {@link ConfigValue#encrypted()} 标识，索引阶段直接读取该属性。
  */
-public class BeanConfigIndex {
+public class BeanConfigIndex implements ConfigIndex {
 
     private static final Logger log = LoggerFactory.getLogger(BeanConfigIndex.class);
+
+    /**
+     * static 字段索引（由本类统一扫描，但委托给 StaticConfigIndex 单独管理）。
+     */
+    private final StaticConfigIndex staticConfigIndex = new StaticConfigIndex();
+
+    /**
+     * 已注册到 {@link StaticConfigIndex} 的 static 字段集合，用于去重。
+     * <p>
+     * 同一个 static 字段可能被多个 Bean 实例（同类或子类）重复扫描到，
+     * 若不去重会导致 {@link StaticConfigIndex} 中同一字段出现多条绑定，
+     * 进而在注入和刷新时被重复执行。
+     * <p>
+     * 使用 {@link ConcurrentHashMap#newKeySet()} 保证线程安全（虽然 build 通常在单线程执行，
+     * 但与 {@link #purgeDeadEntries()} 可能并发，防御性使用并发集合）。
+     */
+    private final Set<Field> indexedStaticFields = ConcurrentHashMap.newKeySet();
 
     /**
      * configKey → 该 key 绑定的所有字段（含所属 Bean 实例）。
@@ -89,6 +106,10 @@ public class BeanConfigIndex {
         // 必须清空：父子容器或测试场景下 build() 可能被多次调用，
         // 若不清空会导致 holderBeans 重复追加，首次 rebuild 被触发多次。
         holderBeans.clear();
+        // static 索引也需要清空
+        staticConfigIndex.clear();
+        // static 字段去重集合同步清空
+        indexedStaticFields.clear();
 
         Map<String, Object> beans = applicationContext.getBeansOfType(Object.class);
         int fieldCount = 0;
@@ -140,6 +161,53 @@ public class BeanConfigIndex {
         return Collections.unmodifiableList(allFieldBindings);
     }
 
+    // ── ConfigIndex 接口实现 ──────────────────────────────────────────────────
+
+    /**
+     * {@link BeanConfigIndex} 通过 {@link #build(ApplicationContext)} 自动扫描构建索引，
+     * 不支持外部直接添加绑定。
+     *
+     * @throws UnsupportedOperationException 始终抛出
+     */
+    @Override
+    public void addBinding(FieldBinding binding) {
+        throw new UnsupportedOperationException(
+                "BeanConfigIndex 通过 build() 自动扫描，不支持外部直接调用 addBinding()");
+    }
+
+    @Override
+    public List<FieldBinding> getBindings(String configKey) {
+        return getFieldBindings(configKey);
+    }
+
+    @Override
+    public List<FieldBinding> getAllBindings() {
+        return getAllFieldBindings();
+    }
+
+    /**
+     * 返回所有存活的字段绑定（过滤已被 GC 回收的 prototype Bean 对应的实例字段绑定）。
+     * <p>
+     * static 字段始终存活；实例字段需判断 Bean 实例是否被 GC 回收。
+     */
+    @Override
+    public List<FieldBinding> getAliveBindings() {
+        List<FieldBinding> alive = new ArrayList<>(allFieldBindings.size());
+        for (FieldBinding binding : allFieldBindings) {
+            if (binding.isAlive()) {
+                alive.add(binding);
+            }
+        }
+        return Collections.unmodifiableList(alive);
+    }
+
+    /**
+     * 返回 static 字段索引。
+     */
+    public StaticConfigIndex getStaticConfigIndex() {
+        return staticConfigIndex;
+    }
+
     /**
      * 返回所有存活的 {@link AbstractConfigDrivenHolder} 子类 Bean（用于启动时触发首次 rebuild）。
      * <p>
@@ -171,19 +239,37 @@ public class BeanConfigIndex {
     public int purgeDeadEntries() {
         int count = 0;
 
-        // 清理 allFieldBindings
+        // 清理 allFieldBindings。
+        // CopyOnWriteArrayList.removeIf 每次调用都会复制整个底层数组，
+        // 在绑定数量较多时（如数百个字段）会产生大对象分配。
+        // 改为：先用 ArrayList 过滤出存活条目，再整体替换 COWAL，只触发一次数组复制。
         int before = allFieldBindings.size();
-        allFieldBindings.removeIf(b -> !b.isAlive());
-        count += before - allFieldBindings.size();
+        List<FieldBinding> aliveBindings = new ArrayList<>(before);
+        for (FieldBinding b : allFieldBindings) {
+            if (b.isAlive()) aliveBindings.add(b);
+        }
+        if (aliveBindings.size() < before) {
+            allFieldBindings.clear();
+            allFieldBindings.addAll(aliveBindings);
+        }
+        count += before - aliveBindings.size();
 
         // 清理 fieldIndex 各 key 下的列表，移除空列表对应的 key
         for (java.util.Iterator<Map.Entry<String, List<FieldBinding>>> it =
                 fieldIndex.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<String, List<FieldBinding>> entry = it.next();
-            int sizeBefore = entry.getValue().size();
-            entry.getValue().removeIf(b -> !b.isAlive());
-            count += sizeBefore - entry.getValue().size();
-            if (entry.getValue().isEmpty()) {
+            List<FieldBinding> list = entry.getValue();
+            int sizeBefore = list.size();
+            List<FieldBinding> aliveList = new ArrayList<>(sizeBefore);
+            for (FieldBinding b : list) {
+                if (b.isAlive()) aliveList.add(b);
+            }
+            if (aliveList.size() < sizeBefore) {
+                list.clear();
+                list.addAll(aliveList);
+            }
+            count += sizeBefore - aliveList.size();
+            if (list.isEmpty()) {
                 it.remove();
             }
         }
@@ -192,18 +278,33 @@ public class BeanConfigIndex {
         for (java.util.Iterator<Map.Entry<String, List<MethodBinding>>> it =
                 callbackIndex.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<String, List<MethodBinding>> entry = it.next();
-            int sizeBefore = entry.getValue().size();
-            entry.getValue().removeIf(b -> !b.isAlive());
-            count += sizeBefore - entry.getValue().size();
-            if (entry.getValue().isEmpty()) {
+            List<MethodBinding> list = entry.getValue();
+            int sizeBefore = list.size();
+            List<MethodBinding> aliveList = new ArrayList<>(sizeBefore);
+            for (MethodBinding b : list) {
+                if (b.isAlive()) aliveList.add(b);
+            }
+            if (aliveList.size() < sizeBefore) {
+                list.clear();
+                list.addAll(aliveList);
+            }
+            count += sizeBefore - aliveList.size();
+            if (list.isEmpty()) {
                 it.remove();
             }
         }
 
-        // 清理 holderBeans 中已回收的 WeakReference
+        // 清理 holderBeans 中已回收的 WeakReference（同样避免 removeIf 的数组复制）
         int holderBefore = holderBeans.size();
-        holderBeans.removeIf(ref -> ref.get() == null);
-        count += holderBefore - holderBeans.size();
+        List<WeakReference<AbstractConfigDrivenHolder<?>>> aliveHolders = new ArrayList<>(holderBefore);
+        for (WeakReference<AbstractConfigDrivenHolder<?>> ref : holderBeans) {
+            if (ref.get() != null) aliveHolders.add(ref);
+        }
+        if (aliveHolders.size() < holderBefore) {
+            holderBeans.clear();
+            holderBeans.addAll(aliveHolders);
+        }
+        count += holderBefore - aliveHolders.size();
 
         return count;
     }
@@ -216,8 +317,16 @@ public class BeanConfigIndex {
             ConfigValue cv = field.getAnnotation(ConfigValue.class);
             if (cv != null) {
                 FieldBinding binding = new FieldBinding(bean, field, cv.value(), cv.encrypted());
-                fieldIndex.computeIfAbsent(cv.value(), k -> new CopyOnWriteArrayList<>()).add(binding);
-                allFieldBindings.add(binding);
+                // static 字段分发到 StaticConfigIndex，实例字段留在本类。
+                // static 字段去重：同一字段可能被多个 Bean 实例重复扫描，只注册一次。
+                if (binding.isStatic()) {
+                    if (indexedStaticFields.add(field)) {
+                        staticConfigIndex.addBinding(binding);
+                    }
+                } else {
+                    fieldIndex.computeIfAbsent(cv.value(), k -> new CopyOnWriteArrayList<>()).add(binding);
+                    allFieldBindings.add(binding);
+                }
                 count++;
             }
         }
@@ -240,16 +349,18 @@ public class BeanConfigIndex {
             }
         }
 
-        // AbstractConfigDrivenHolder 子类：为其绑定的每个 configKey 自动注册 rebuild 回调
+        // AbstractConfigDrivenHolder 子类：为其绑定的每个 configKey 自动注册 rebuild 回调。
+        // 直接扫描该 Bean 的字段获取 configKey，而非遍历全局 fieldIndex：
+        //   1. 避免 O(N×M) 复杂度（N 个 key × M 个 binding 的 stream 过滤）；
+        //   2. 同时覆盖 static 字段（static 字段被分发到 staticConfigIndex，不在 fieldIndex 中，
+        //      若遍历 fieldIndex 会遗漏 static 字段对应的 rebuild 回调）。
         if (bean instanceof AbstractConfigDrivenHolder) {
             try {
                 Method rebuildMethod = AbstractConfigDrivenHolder.class.getMethod("rebuild");
-                // 遍历该 Bean 已索引的所有 configKey，逐一注册内置 rebuild 回调
-                for (Map.Entry<String, List<FieldBinding>> entry : fieldIndex.entrySet()) {
-                    boolean belongsToThisBean = entry.getValue().stream()
-                            .anyMatch(fb -> fb.getBean() == bean);
-                    if (belongsToThisBean) {
-                        callbackIndex.computeIfAbsent(entry.getKey(), k -> new CopyOnWriteArrayList<>())
+                for (Field field : ReflectionUtils.getAllFields(bean.getClass())) {
+                    ConfigValue cv = field.getAnnotation(ConfigValue.class);
+                    if (cv != null) {
+                        callbackIndex.computeIfAbsent(cv.value(), k -> new CopyOnWriteArrayList<>())
                                 .add(new MethodBinding(bean, rebuildMethod));
                         count++;
                     }
@@ -270,16 +381,20 @@ public class BeanConfigIndex {
      * 字段绑定：记录 Bean 实例、字段、configKey 及是否为加密配置。
      * <p>
      * Bean 实例通过 {@link WeakReference} 持有，防止 prototype Bean 被索引强引用导致无法被 GC 回收。
-     * 使用前应先调用 {@link #getBean()} 并判断返回值是否为 {@code null}。
+     * 对于 static 字段，不持有 Bean 引用，{@link #getBean()} 始终返回 {@code null}，
+     * 但 {@link #isAlive()} 始终返回 {@code true}（static 字段永生）。
      */
     public static class FieldBinding {
         private final WeakReference<Object> beanRef;
+        private final boolean isStatic;
         public final Field field;
         public final String configKey;
         public final boolean isEncrypted;
 
         public FieldBinding(Object bean, Field field, String configKey, boolean isEncrypted) {
-            this.beanRef = new WeakReference<>(bean);
+            this.isStatic = java.lang.reflect.Modifier.isStatic(field.getModifiers());
+            // static 字段不持有 bean 引用
+            this.beanRef = isStatic ? null : new WeakReference<>(bean);
             this.field = field;
             this.configKey = configKey;
             this.isEncrypted = isEncrypted;
@@ -289,18 +404,29 @@ public class BeanConfigIndex {
 
         /**
          * 获取绑定的 Bean 实例。
+         * <p>
+         * 对于 static 字段，返回 {@code null}。
          *
-         * @return Bean 实例，若已被 GC 回收则返回 {@code null}
+         * @return Bean 实例，若已被 GC 回收或为 static 字段则返回 {@code null}
          */
         public Object getBean() {
-            return beanRef.get();
+            return isStatic ? null : (beanRef != null ? beanRef.get() : null);
         }
 
         /**
-         * 判断绑定的 Bean 是否仍存活（未被 GC 回收）。
+         * 判断绑定的字段是否仍存活。
+         * <p>
+         * static 字段始终存活；实例字段需判断 Bean 实例是否被 GC 回收。
          */
         public boolean isAlive() {
-            return beanRef.get() != null;
+            return isStatic || (beanRef != null && beanRef.get() != null);
+        }
+
+        /**
+         * 判断是否为 static 字段。
+         */
+        public boolean isStatic() {
+            return isStatic;
         }
     }
 

@@ -6,6 +6,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -22,6 +23,9 @@ public class SyncTask {
 
     /** 上次同步时间 */
     private final AtomicReference<Instant> lastSyncTime = new AtomicReference<>();
+
+    /** 是否已有全量同步在执行中，防止调度重入导致多批同步重叠 */
+    private final AtomicBoolean syncing = new AtomicBoolean(false);
 
     /** 上次同步结果 */
     private volatile boolean lastSyncSuccess = false;
@@ -41,22 +45,31 @@ public class SyncTask {
      * <p>
      * {@link ConfigRefresher#refreshAll()} 异步执行，本方法提交任务后立即返回，
      * 不阻塞调度线程。同步状态（{@link #lastSyncSuccess} 等）在所有字段任务全部完成后异步更新。
+     * 若上一轮全量同步尚未完成，则本轮直接跳过，避免多批同步任务并发重叠。
      */
     public void sync() {
+        if (!syncing.compareAndSet(false, true)) {
+            log.warn("上一轮定时全量配置同步尚未完成，跳过本轮调度");
+            return;
+        }
         log.debug("开始定时全量配置同步");
         try {
             CompletableFuture<Void> future = configRefresher.refreshAll();
             // 任务全部完成后异步更新同步状态，不阻塞当前调度线程
             future.whenComplete((v, ex) -> {
                 lastSyncTime.set(Instant.now());
-                if (ex != null) {
-                    lastSyncSuccess = false;
-                    lastSyncFailReason = ex.getMessage();
-                    log.error("定时全量配置同步失败", ex);
-                } else {
-                    lastSyncSuccess = true;
-                    lastSyncFailReason = null;
-                    log.debug("定时全量配置同步完成");
+                try {
+                    if (ex != null) {
+                        lastSyncSuccess = false;
+                        lastSyncFailReason = ex.getMessage();
+                        log.error("定时全量配置同步失败", ex);
+                    } else {
+                        lastSyncSuccess = true;
+                        lastSyncFailReason = null;
+                        log.debug("定时全量配置同步完成");
+                    }
+                } finally {
+                    syncing.set(false);
                 }
             });
         } catch (Exception e) {
@@ -64,6 +77,7 @@ public class SyncTask {
             lastSyncTime.set(Instant.now());
             lastSyncSuccess = false;
             lastSyncFailReason = e.getMessage();
+            syncing.set(false);
             log.error("定时全量配置同步提交失败", e);
         }
     }

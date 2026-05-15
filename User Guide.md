@@ -18,6 +18,13 @@
     <artifactId>niming-lite-config-center-security</artifactId>
     <version>1.0.0</version>
 </dependency>
+
+<!-- 安全工具模块（仅管理后台或运维工具工程按需引入，业务服务不要引入） -->
+<dependency>
+    <groupId>study.niming</groupId>
+    <artifactId>niming-lite-config-center-security-tool</artifactId>
+    <version>1.0.0</version>
+</dependency>
 ```
 
 ---
@@ -27,6 +34,8 @@
 ### 1.1 引入依赖
 
 在宿主工程的 `pom.xml` 中添加：
+
+> 业务服务只引入 `niming-lite-config-center-core` 即可，不要额外引入 `niming-lite-config-center-security-tool`。该模块仅供管理后台或运维工具工程按需使用。
 
 ```xml
 <dependency>
@@ -150,7 +159,49 @@ private volatile String dbPassword;
 | `defaultValue` | String | 否 | 默认值，空字符串表示无默认值；`encrypted=true` 时填写明文默认值 |
 | `encrypted` | boolean | 否 | 是否为加密配置，默认 `false`；设为 `true` 时自动解密后注入，审计日志中不记录任何值 |
 
-**支持的字段类型**：`String`、`Integer`/`int`、`Long`/`long`、`Boolean`/`boolean`、`Double`/`double`、`Float`/`float`
+**支持的字段类型**：
+- 简单类型：`String`、`Integer`/`int`、`Long`/`long`、`Boolean`/`boolean`、`Double`/`double`、`Float`/`float`
+- 复杂类型：**POJO**、`List<T>`、`Map<K,V>` 等（通过 Jackson JSON 反序列化自动转换）
+
+> **示例**：POJO 和 List 类型注入
+> ```java
+> @ConfigValue("app.rate-limit.policy")
+> private RateLimitPolicy policy;           // POJO 类型
+>
+> @ConfigValue("rate.limit.whitelist")
+> private List<String> whitelist;           // List<String> 类型
+>
+> @ConfigValue("app.config.map")
+> private Map<String, Integer> configMap;  // Map<String, Integer> 类型
+> ```
+
+**static 字段注入**：
+
+`@ConfigValue` 支持标注在 `static` 字段上，但前提是声明该字段的类本身已经纳入 Spring 容器，适用于被 `@Component`、`@Configuration` 标注，或由 `@Bean` 暴露的配置类/工具类：
+
+```java
+@Component
+public class AppConfig {
+    // static 字段同样支持动态刷新
+    @ConfigValue(value = "app.max-connections", defaultValue = "100")
+    private static volatile Integer maxConnections;
+
+    @ConfigValue(value = "app.api-key", encrypted = true)
+    private static volatile String apiKey;
+
+    public static Integer getMaxConnections() {
+        return maxConnections;
+    }
+
+    public static String getApiKey() {
+        return apiKey;
+    }
+}
+```
+
+> **注意**：static 字段同样必须声明为 `volatile`，以保证动态刷新时的内存可见性。
+
+> **注意**：如果类没有进入 Spring 容器，`BeanConfigIndex.build()` 就不会扫描到该字段，`@ConfigValue static` 注入和后续热刷新都不会生效。因此不要把这类字段仅放在普通常量类或未注册 Bean 的工具类中。
 
 > **重要**：字段必须声明为 `volatile`，保证动态刷新时的内存可见性。
 
@@ -357,6 +408,8 @@ public class PayService {
 
 ### 5.1 第一步：生成根密钥
 
+使用 `RootKeyGenTool` 生成符合安全要求的根密钥：
+
 ```bash
 java -cp niming-lite-config-center-security-1.0.0.jar \
   study.niming.lite.config.center.security.tool.RootKeyGenTool \
@@ -365,8 +418,16 @@ java -cp niming-lite-config-center-security-1.0.0.jar \
 
 输出示例：
 ```
-[OK] 根密钥已生成: /secure/root.key（权限已设置为 400）
+[OK] 根密钥已生成: /secure/root.key
+[INFO] 文件大小: 32 字节
+[INFO] 权限已设置为 400（仅所有者可读）
+[WARN] 请妥善保管此文件，不要提交到代码仓库！
 ```
+
+**参数说明**：
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `--output, -o` | 是 | 根密钥输出文件路径 |
 
 > **安全要求**：根密钥文件权限必须为 400（仅所有者可读），不得提交到代码仓库，不得在多台机器间共享同一个根密钥文件。
 
@@ -389,10 +450,12 @@ java -Dconfig.root.key.path=/secure/root.key -jar your-app.jar
 
 ### 5.3 第三步：加密配置值
 
-**方式一：使用命令行工具**
+**方式一：使用命令行工具（推荐用于 CI/CD）**
+
+使用 `ConfigEncryptTool` 将明文加密为密文：
 
 ```bash
-# 明文通过环境变量传入，不在命令行中直接传值
+# 明文通过环境变量传入，不在命令行中直接传值（防止进程列表泄露）
 export CONFIG_PLAIN_VALUE="your-secret-value"
 
 java -cp niming-lite-config-center-security-1.0.0.jar \
@@ -400,15 +463,23 @@ java -cp niming-lite-config-center-security-1.0.0.jar \
   --root-key-path /secure/root.key \
   --value-env CONFIG_PLAIN_VALUE \
   --namespace my-app \
-  --cek-version 1 \
-  --redis-host 127.0.0.1 \
-  --redis-port 6379
+  --cek-version 1
 
 # 使用完毕后清除环境变量
 unset CONFIG_PLAIN_VALUE
 ```
 
-**方式二：使用管理后台（推荐）**
+**参数说明**：
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `--root-key-path` | 是 | 根密钥文件路径 |
+| `--value-env` | 是 | 包含明文的环境变量名 |
+| `--namespace` | 是 | 命名空间 |
+| `--cek-version` | 否 | CEK 版本号（默认：1） |
+
+> **安全提示**：明文必须通过环境变量传入，不要直接写在命令行中；使用后立即 `unset` 环境变量。
+
+**方式二：使用管理后台**
 
 启动管理后台后，在「加密工具」卡片中输入明文，点击「加密」即可获得密文，再通过「新增配置」保存，或直接勾选「自动加密」一步完成。详见第八章。
 
@@ -435,6 +506,8 @@ private volatile String alipaySecretKey;
 
 定期轮换 CEK 是安全最佳实践，建议每季度执行一次。
 
+使用 `CekRotateTool` 执行轮换：
+
 ```bash
 java -cp niming-lite-config-center-security-1.0.0.jar \
   study.niming.lite.config.center.security.tool.CekRotateTool \
@@ -446,9 +519,19 @@ java -cp niming-lite-config-center-security-1.0.0.jar \
   --current-version 1
 ```
 
+**参数说明**：
+| 参数 | 必填 | 说明 |
+|------|------|------|
+| `--root-key-path` | 是 | 根密钥文件路径 |
+| `--redis-host` | 否 | Redis 主机地址（默认：127.0.0.1） |
+| `--redis-port` | 否 | Redis 端口（默认：6379） |
+| `--redis-password-env` | 否 | Redis 密码环境变量名 |
+| `--namespace` | 是 | 命名空间 |
+| `--current-version` | 是 | 当前 CEK 版本号 |
+
 工具自动完成：
 1. 生成新 CEK（版本 2），用 RootKey 加密后存入 Redis
-2. 扫描 namespace 下所有密文配置，用旧 CEK 解密后用新 CEK 重加密
+2. SCAN 扫描 namespace 下所有密文配置，用旧 CEK 解密后用新 CEK 重加密
 3. 提示将 `niming.lite.config.center.cek.current-version` 更新为 2
 
 轮换完成后，更新配置：
@@ -580,16 +663,16 @@ niming:
           current-version: 1
 ```
 
-> **注意**：`env-db-mapping` 仅供管理端内部使用，用于在注册新应用时分配 `assignedDb`（一个 env 可对应多个 DB）。客户端 Starter 不读取此映射，而是直接从 DB0 的准入记录（`config-center:app:{namespace}`）中按 namespace+env 精确查找 `assignedDb`。若需要为某个 env 分配特定 DB，在此处补充对应条目即可；管理端无需重启，注册新应用时会自动使用最新映射。
+> **注意**：`env-db-mapping` 仅供管理端内部使用，用于在注册新应用时分配 `assignedDb`（一个 `env` 可对应多个 DB）。客户端 Starter 不读取此映射，而是直接从 DB0 的准入记录（`config-center:app:{namespace}`）中按 `namespace + env` 精确查找 `assignedDb`。若需要为某个 `env` 分配特定 DB，在此处补充对应条目即可；管理端无需重启，注册新应用时会自动使用最新映射。
 
 ### 8.3 界面功能说明
 
 **顶部状态栏**：显示服务健康状态（正常/异常/离线），实时轮询。
 
-**上下文信息卡片**：展示当前操作的 Namespace 和环境（Env），点击「✏️ 切换」可动态切换，切换后配置列表立即刷新，无需重启服务。
+**上下文信息卡片**：展示当前操作的 `namespace` 和 `env`，点击「✏️ 切换」可动态切换，切换后配置列表立即刷新，无需重启服务。
 
 **配置列表**：展示当前 namespace 下所有配置，包含以下信息：
-- Key：配置键名（不含 namespace 前缀）
+- 配置键：业务 key（不含 namespace 前缀，下文统一称为 `shortKey`）
 - Value：明文配置直接展示；加密配置展示完整密文原文（灰色小字）
 - 类型（DataType）：STRING / INTEGER / LONG / BOOLEAN / DOUBLE / FLOAT / JSON，带颜色标识
 - 说明（desc）：配置的文字说明
@@ -597,21 +680,21 @@ niming:
 - 加密状态：明文（绿色）/ 加密（橙色）
 - 操作：查看明文（仅加密配置）、编辑、删除
 
-**批量复制配置**：配置列表支持多选操作。每行左侧有 checkbox，表头有全选 checkbox，选中后顶部工具栏出现「复制到...」和「取消选择」按钮。点击「复制到...」弹出复制目标弹窗，填写目标 DB 编号、Namespace、Env 及冲突策略（跳过 / 覆盖），点击「开始复制」后逐条执行并展示每条的 copied / skipped / failed 状态及原因。支持跨 DB 复制（源 DB 与目标 DB 可不同）；冲突策略选择「覆盖」时，目标已有记录的版本号自动递增；复制完成后左侧导航树自动刷新。
+**批量复制配置**：配置列表支持多选操作。每行左侧有 checkbox，表头有全选 checkbox，选中后顶部工具栏出现「复制到...」和「取消选择」按钮。点击「复制到...」弹出复制目标弹窗，填写目标 DB 编号、`namespace`、`env` 及冲突策略（跳过 / 覆盖），点击「开始复制」后逐条执行并展示每条的 copied / skipped / failed 状态及原因。支持跨 DB 复制（源 DB 与目标 DB 可不同）；冲突策略选择「覆盖」时，目标已有记录的版本号自动递增；复制完成后左侧导航树自动刷新。
 
 **查看明文**：点击加密配置行的「查看明文」按钮，弹窗中绿色区域展示解密后的明文，下方同时展示密文原文，支持一键复制明文。明文仅在当次请求中返回，不持久化。
 
-**新增 / 编辑配置**：填写 Key、Value、数据类型（type）和说明（desc），勾选「自动加密」后保存时自动对 Value 加密后存储。类型选择 JSON 时，保存前会对 Value 进行严格 JSON 语法校验，非法 JSON（包括含全角逗号等非标准字符）将被拒绝。
+**新增 / 编辑配置**：填写配置键、Value、数据类型（type）和说明（desc），勾选「自动加密」后保存时自动对 Value 加密后存储。这里的配置键只需要填写业务 key（本文统一称为 `shortKey`），例如 `pay.timeout`，无需手工输入 `namespace` 或 `env` 前缀；当前页面上下文中的 `namespace`/`env` 会由管理端自动带出，前端保存时自动补齐为完整 Redis key（`namespace:shortKey`），后端再通过 `resolveFullConfigKey()` 兼容 `shortKey` 与完整 Redis key 两种传法。类型选择 JSON 时，保存前会对 Value 进行严格 JSON 语法校验，非法 JSON（包括含全角逗号等非标准字符）将被拒绝。
 
 **加密工具**：在「加密工具」卡片中输入明文，点击「加密」生成密文，可复制密文后手动写入 Redis，或通过新增配置界面直接保存。
 
 ### 8.4 Namespace / 环境切换
 
-点击上下文卡片中的「✏️ 切换」按钮，在弹窗中输入目标 namespace 和 env，点击「确认切换」后：
+点击上下文卡片中的「✏️ 切换」按钮，在弹窗中输入目标 `namespace` 和 `env`，点击「确认切换」后：
 
 1. 后端 `ManagerProperties` 实例字段立即更新
-2. 后续所有 Redis 操作自动使用新的 namespace/env 构建 Key
-3. 配置列表自动刷新，展示目标 namespace/env 下的配置
+2. 后续所有 Redis 操作自动使用新的 `namespace`/`env` 构建 Key
+3. 配置列表自动刷新，展示目标 `namespace`/`env` 下的配置
 
 > **注意**：切换仅影响管理后台当前会话，不影响业务服务的配置读取。
 
@@ -630,13 +713,13 @@ niming:
 | 接口 | 方法 | 说明 | 请求体 |
 |------|------|------|--------|
 | `/api/health` | GET | 健康检查 | - |
-| `/api/context` | GET | 获取当前 namespace/env | - |
-| `/api/context` | POST | 切换 namespace/env | `{"namespace":"x","env":"y"}` |
+| `/api/context` | GET | 获取当前 `namespace`/`env` | - |
+| `/api/context` | POST | 切换 `namespace`/`env` | `{"namespace":"x","env":"y"}` |
 | `/api/configs` | GET | 获取配置列表（需传 db/namespace/env 参数） | - |
 | `/api/configs/{db}/{key:.+}` | GET | 获取单个配置（返回完整 ConfigMeta） | - |
-| `/api/configs/save` | POST | 保存配置 | `{"db":0,"key":"xxx","value":"yyy","type":"INTEGER","desc":"说明","encrypted":false}` |
-| `/api/configs/{key:.+}/delete` | POST | 删除配置 | `{"db":0}` |
-| `/api/configs/encrypt` | POST | 加密并保存配置 | `{"db":0,"key":"xxx","plainText":"yyy","type":"STRING","desc":"说明"}` |
+| `/api/configs/save` | POST | 保存配置（请求体中的 `key` 可传 `shortKey` 或完整 Redis key） | `{"db":1,"key":"pay.timeout","namespace":"my-app","env":"prod","value":"yyy","type":"INTEGER","desc":"说明","encrypted":false}` |
+| `/api/configs/{key:.+}/delete` | POST | 删除配置 | `{"db":1}` |
+| `/api/configs/encrypt` | POST | 加密并保存配置（请求体中的 `key` 可传 `shortKey` 或完整 Redis key） | `{"db":1,"key":"pay.secret","namespace":"my-app","env":"prod","plainText":"yyy","type":"STRING","desc":"说明"}` |
 | `/api/configs/decrypt` | POST | 解密查看明文（不修改 Redis） | `{"db":0,"key":"xxx"}` |
 | `/api/configs/copy` | POST | 批量复制配置到指定 DB/Namespace/Env | `{"keys":["k1","k2"],"sourceDb":0,"targetDb":1,"targetNamespace":"ns","targetEnv":"prod","conflict":"skip"}` |
 | `/api/encrypt` | POST | 加密明文（不写入 Redis） | `{"db":5,"namespace":"x","env":"dev","plainText":"xxx"}` |
@@ -682,13 +765,15 @@ niming:
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `key` | String | 是 | 配置键（不含 namespace 前缀） |
+| `key` | String | 是 | 配置键字段，推荐直接传业务 key（本文统一称为 `shortKey`，不含 namespace 前缀）；如需兼容旧调用，也可传完整 Redis key |
+| `namespace` | String | 条件必填 | 当 `key` 传 `shortKey` 时必填，后端据此自动补全完整 Redis key |
+| `env` | String | 否 | 目标环境；主要用于日志、DB/CEK/`root.key` 解析，通常直接传当前页面上下文，用户无需把 `env` 手工写入 key |
 | `value` | String | 是 | 配置值（明文） |
 | `type` | String | 否 | 数据类型，默认 `STRING`，可选值：`STRING`/`INTEGER`/`LONG`/`BOOLEAN`/`DOUBLE`/`FLOAT`/`JSON` |
 | `desc` | String | 否 | 配置说明 |
 | `encrypted` | boolean | 否 | 是否加密存储，默认 `false` |
 
-> **注意**：save 和 encrypt 接口的 key 通过请求体传递，不放在 URL 路径中。这样可以完全避免含点号的 key（如 `alipay.mp.shouxinzhushou.secret`）被 Spring MVC 识别为文件扩展名而截断导致 404/500 错误。
+> **注意**：save 和 encrypt 接口的配置键通过请求体中的 `key` 字段传递，不放在 URL 路径中。这样可以完全避免含点号的 key（如 `alipay.mp.shouxinzhushou.secret`）被 Spring MVC 识别为文件扩展名而截断导致 404/500 错误。
 
 ---
 
@@ -696,9 +781,9 @@ niming:
 
 配置中心在 Redis 中使用以下 Key 格式（单机/主从/哨兵模式统一）：
 
-| 类型 | Key 格式 |
-|------|---------|
-| 普通/加密配置 | `{namespace}:{key}` |
+| 类型 | Redis key 格式 |
+|------|---------------|
+| 普通/加密配置 | `{namespace}:{shortKey}` |
 | CEK 存储 | `{namespace}:cek:{version}` |
 
 > **CEK 存储位置**：CEK 存储在该 namespace 对应的业务 DB（`assignedDb`）中，与业务配置同库。客户端只读取自己 namespace 对应 DB 中的 CEK，不同 namespace 的 CEK 相互隔离，互不干扰。
@@ -739,7 +824,7 @@ niming:
 
 启动时指定 profile：`java -Dspring.profiles.active=prod -jar app.jar`
 
-> **前提**：该应用必须已在管理后台完成注册（包含对应 env 条目），且管理端已启动。Starter 启动时从 DB0 的准入记录中按 namespace+env 精确查找 `assignedDb`，找不到或已禁用则直接快速失败。
+> **前提**：该应用必须已在管理后台完成注册（包含对应 `env` 条目），且管理端已启动。Starter 启动时从 DB0 的准入记录中按 `namespace + env` 精确查找 `assignedDb`，找不到或已禁用则直接快速失败。
 
 ### 10.2 哨兵模式多环境
 
@@ -899,7 +984,7 @@ A：请确保 `spring.application.name` 或 `niming.lite.config.center.namespace
 
 **Q：启动报错 "应用 'xxx' 未注册环境 'yyy'"**
 
-A：Starter 启动时从 Redis DB0 的准入记录（`config-center:app:{namespace}`）中按 namespace+env 精确匹配，找不到则拒绝启动。有两种可能原因：① 管理端尚未启动或启动失败，导致 DB0 中没有准入记录，请先确认管理端正常运行；② 该应用尚未在管理后台注册当前 env，请联系管理员在「应用管理」页面为该应用注册对应环境后再启动。
+A：Starter 启动时从 Redis DB0 的准入记录（`config-center:app:{namespace}`）中按 `namespace + env` 精确匹配，找不到则拒绝启动。有两种可能原因：① 管理端尚未启动或启动失败，导致 DB0 中没有准入记录，请先确认管理端正常运行；② 该应用尚未在管理后台注册当前 `env`，请联系管理员在「应用管理」页面为该应用注册对应环境后再启动。
 
 **Q：启动报错 "应用 'xxx' 在环境 'yyy' 的准入已被禁用"**
 
@@ -907,11 +992,11 @@ A：该应用在当前 env 的准入状态为 `disabled`，Starter 直接拒绝�
 
 **Q：启动报错 "以下配置项缺失且无默认值"**
 
-A：Redis 中对应的 Key 不存在，且注解未设置 `defaultValue`。请先向 Redis 写入配置，或为注解添加默认值。
+A：Redis 中对应的完整 Redis key 不存在，且注解未设置 `defaultValue`。请先向 Redis 写入配置，或为注解添加默认值。
 
 **Q：配置变更后没有实时生效**
 
-A：检查 Redis 是否开启了 Keyspace Notification。执行 `redis-cli CONFIG SET notify-keyspace-events KEA` 开启，或等待定时同步（默认 30 秒）。
+A：检查 Redis 是否开启了 Keyspace Notification。执行 `redis-cli CONFIG SET notify-keyspace-events KEA` 开启，或等待定时同步（默认 30 秒）。如果问题只出现在 `@ConfigValue` 标注的 `static` 字段上，还要进一步确认该字段所在类已经是 Spring Bean；未纳入 Spring 容器的类不会被 `BeanConfigIndex.build()` 扫描，因而既不会完成初始注入，也不会参与后续刷新。
 
 **Q：@EagerValue 标注的配置没有生效**
 
@@ -919,7 +1004,7 @@ A：确认 `@EagerValue` 字段所在类与 Spring Boot 主类在同一包或子
 
 **Q：加密配置解密失败**
 
-A：检查以下几点：① 管理端 `root-key-dir` 是否已配置，目录下是否存在 `{namespace}-{env}-root.key` 文件；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 env 的 `assignedDb` 是否正确，DB 分配错误会导致管理端在错误的 DB 下查找配置；③ `niming.lite.config.center.cek.current-version` 是否与 Redis 中的 CEK 版本一致。管理后台支持 `decryptWithFallback`，会自动尝试当前版本及前两个旧版本 CEK，若仍失败则说明 CEK 本身已损坏，需重新生成 CEK 并重新加密配置。
+A：检查以下几点：① 管理端 `root-key-dir` 是否已配置，目录下是否存在 `{namespace}-{env}-root.key` 文件；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 `env` 的 `assignedDb` 是否正确，DB 分配错误会导致管理端在错误的 DB 下查找配置；③ `niming.lite.config.center.cek.current-version` 是否与 Redis 中的 CEK 版本一致。管理后台支持 `decryptWithFallback`，会自动尝试当前版本及前两个旧版本 CEK，若仍失败则说明 CEK 本身已损坏，需重新生成 CEK 并重新加密配置。
 
 **Q：管理后台显示应用始终离线**
 
@@ -927,7 +1012,7 @@ A：在线判断需要同时满足两个条件：注册记录中 `online` 字段
 
 **Q：管理端加密/解密接口返回「根密钥文件不存在」**
 
-A：管理端使用 `root-key-dir` + `{namespace}-{env}-root.key` 命名规则定位密钥文件。请检查：① 管理端 `application.yml` 中 `root-key-dir` 是否已配置且目录存在；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 env 的 `assignedDb` 是否正确，DB 分配错误会导致管理端用错误的 env 拼接文件名；③ keys 目录下是否存在 `{namespace}-{env}-root.key` 文件（如 `mail-box-dev-root.key`）。
+A：管理端使用 `root-key-dir` + `{namespace}-{env}-root.key` 命名规则定位密钥文件。请检查：① 管理端 `application.yml` 中 `root-key-dir` 是否已配置且目录存在；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 `env` 的 `assignedDb` 是否正确，DB 分配错误会导致管理端用错误的 `env` 拼接文件名；③ keys 目录下是否存在 `{namespace}-{env}-root.key` 文件（如 `mail-box-dev-root.key`）。
 
 **Q：保存 JSON 类型配置时报错**
 
@@ -953,7 +1038,7 @@ niming:
 
 **Q：管理后台如何切换到不同环境的配置**
 
-A：点击管理后台右上角「✏️ 切换」按钮，在弹窗中修改 Namespace 和/或环境（env），确认后立即生效，配置列表自动刷新。无需重启服务。
+A：点击管理后台右上角「✏️ 切换」按钮，在弹窗中修改 `namespace` 和/或 `env`，确认后立即生效，配置列表自动刷新。无需重启服务。
 
 **Q：管理后台如何查看加密配置的明文**
 

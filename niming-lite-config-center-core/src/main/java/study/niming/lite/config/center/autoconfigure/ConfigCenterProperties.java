@@ -225,8 +225,23 @@ public class ConfigCenterProperties {
     public Cek getCek() { return cek; }
     public void setCek(Cek cek) { this.cek = cek; }
 
-    /** 构建完整的 Redis Key，格式固定为 {@code namespace:key} */
+    /**
+     * 构建完整的 Redis Key，格式固定为 {@code namespace:key}。
+     * <p>
+     * {@code namespace} 为 {@code null} 时会生成 {@code "null:key"} 格式的错误 Key，
+     * 导致所有配置读取静默失败且无任何报错，排查极其困难。
+     * 此处提前校验，快速失败并给出明确错误信息。
+     * 正常启动流程中 {@code validateNamespace()} 会在更早阶段拦截，
+     * 此处防护主要针对直接调用此 public 方法的场景（如测试、工具类）。
+     *
+     * @param key 配置 Key（不含 namespace 前缀），不能为 null
+     * @return 完整 Redis Key
+     * @throws NullPointerException namespace 或 key 为 null 时
+     */
     public String buildRedisKey(String key) {
+        java.util.Objects.requireNonNull(namespace,
+                "namespace 未配置，无法构建 Redis Key。请设置 niming.lite.config.center.namespace");
+        java.util.Objects.requireNonNull(key, "配置 key 不能为 null");
         return namespace + ":" + key;
     }
 }

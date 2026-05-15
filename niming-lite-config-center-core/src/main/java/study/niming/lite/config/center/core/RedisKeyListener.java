@@ -93,7 +93,7 @@ public class RedisKeyListener implements MessageListener {
                 return;
             }
 
-            log.debug("收到 Keyspace set 通知，fullKey={}, configKey={}", fullKey, configKey);
+            log.info("收到 Keyspace set 通知，fullKey={}, configKey={}", fullKey, configKey);
             configRefresher.refreshByKey(configKey);
         } catch (Exception e) {
             log.error("处理 Keyspace 变更通知异常", e);
