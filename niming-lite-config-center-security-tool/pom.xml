@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+         http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>study.niming</groupId>
+        <artifactId>niming-lite-config-center-parent</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>niming-lite-config-center-security-tool</artifactId>
+    <packaging>jar</packaging>
+
+    <name>niming-lite-config-center-security-tool</name>
+    <description>安全工具模块：承载可独立执行的命令行工具，避免被业务 Starter 传递引入</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>study.niming</groupId>
+            <artifactId>niming-lite-config-center-security</artifactId>
+        </dependency>
+    </dependencies>
+</project>
