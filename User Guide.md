@@ -62,6 +62,8 @@ niming:
         redis-port: 6379
         # Redis 密码通过环境变量注入，禁止明文写入配置文件
         # redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}
+        # Redis 6+ ACL 用户名（可选），通过环境变量注入
+        # redis-username: ${CONFIG_CENTER_REDIS_USERNAME:}
         env: prod           # 当前环境标识（如 prod/staging/test/dev），必填
 ```
 
@@ -82,6 +84,7 @@ niming:
           - 192.168.1.10:26379
           - 192.168.1.11:26379
           - 192.168.1.12:26379
+        redis-username: ${CONFIG_CENTER_REDIS_USERNAME:}  # Redis 6+ ACL 用户名，可选
         redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}
         env: prod
 ```
@@ -563,6 +566,7 @@ niming:
         redis-host: 127.0.0.1            # Redis 主机地址，默认 127.0.0.1
         redis-port: 6379                 # Redis 端口，默认 6379
         redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}  # Redis 密码，建议通过环境变量注入
+        redis-username:                          # Redis 6+ ACL 用户名（可选），建议通过环境变量注入
         # 无需配置 redis-db：Starter 启动时自动从 DB0 的准入记录（config-center:app:{namespace}）
         # 中按 namespace+env 精确查找 assignedDb，找不到则直接快速失败。
 
@@ -1032,9 +1036,35 @@ niming:
     config:
       center:
         redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}
+        redis-username: ${CONFIG_CENTER_REDIS_USERNAME:}  # Redis 6+ ACL 用户名，可选
 ```
 
 启动时设置环境变量：`export CONFIG_CENTER_REDIS_PASSWORD=your-password`
+
+**Q：Redis 6+ ACL 账号如何配置**
+
+A：Redis 6.0 引入了 ACL（访问控制列表），支持多用户认证。若 Redis 服务端配置了 ACL 用户，需同时提供用户名和密码：
+
+```yaml
+niming:
+  lite:
+    config:
+      center:
+        redis-username: ${CONFIG_CENTER_REDIS_USERNAME:}  # ACL 用户名
+        redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}  # ACL 密码
+```
+
+启动时设置环境变量：
+```bash
+export CONFIG_CENTER_REDIS_USERNAME=my-app-user
+export CONFIG_CENTER_REDIS_PASSWORD=your-password
+```
+
+> **注意**：客户端 Redis 账号建议仅授予读权限（`~* &* +@read`），配置中心 Starter 在正常运行时不执行任何写操作。CEK 初始化等写操作由管理端负责，不由客户端执行。
+
+**Q：客户端 Redis 账号只有读权限，会影响功能吗**
+
+A：不影响。客户端 Starter 在正常运行时只执行读操作（GET、SCAN、SUBSCRIBE 等），不执行任何写操作。注册记录（`AppRegistryService`）写入 DB0，若客户端账号无写权限，注册功能会自动降级：连续 3 次心跳失败后停止心跳线程，不影响配置读取。可通过 `niming.lite.config.center.registry.enabled=false` 显式关闭注册功能。
 
 **Q：管理后台如何切换到不同环境的配置**
 

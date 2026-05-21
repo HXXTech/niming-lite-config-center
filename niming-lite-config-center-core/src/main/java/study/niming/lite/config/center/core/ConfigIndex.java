@@ -1,7 +1,5 @@
 package study.niming.lite.config.center.core;
 
-import study.niming.lite.config.center.annotation.ConfigValue;
-
 import java.util.List;
 
 /**

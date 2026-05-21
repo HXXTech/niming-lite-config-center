@@ -95,6 +95,7 @@ public class ConfigCenterAutoConfiguration
             throw e;
         }
 
+        String username = properties.getRedisUsername();
         String password = properties.getRedisPasswordAsString();
 
         LettuceClientConfiguration clientConfig = LettuceClientConfiguration.builder()
@@ -106,13 +107,16 @@ public class ConfigCenterAutoConfiguration
             if ("sentinel".equalsIgnoreCase(properties.getRedisMode())) {
                 factory = new LettuceConnectionFactory(
                         buildSentinelConfig(properties.getRedisSentinelMaster(),
-                                properties.getRedisSentinelNodes(), businessDb, password),
+                                properties.getRedisSentinelNodes(), businessDb, username, password),
                         clientConfig);
             } else {
                 RedisStandaloneConfiguration redisConfig = new RedisStandaloneConfiguration();
                 redisConfig.setHostName(properties.getRedisHost());
                 redisConfig.setPort(properties.getRedisPort());
                 redisConfig.setDatabase(businessDb);
+                if (username != null && !username.isEmpty()) {
+                    redisConfig.setUsername(username);
+                }
                 if (password != null && !password.isEmpty()) {
                     redisConfig.setPassword(password);
                 }
@@ -250,7 +254,9 @@ public class ConfigCenterAutoConfiguration
     public RedisConnectionFactory configCenterSystemRedisConnectionFactory() {
         // 系统连接工厂先于业务连接工厂创建，此时 wipePassword 尚未调用，可安全读取密码。
         // wipePassword 在业务连接工厂（configCenterRedisConnectionFactory）建立后调用。
+        String username = properties.getRedisUsername();
         String password = properties.getRedisPasswordAsString();
+
 
         LettuceClientConfiguration clientConfig = LettuceClientConfiguration.builder()
                 .commandTimeout(Duration.ofMillis(properties.getConnectTimeoutMs()))
@@ -260,13 +266,16 @@ public class ConfigCenterAutoConfiguration
         if ("sentinel".equalsIgnoreCase(properties.getRedisMode())) {
             factory = new LettuceConnectionFactory(
                     buildSentinelConfig(properties.getRedisSentinelMaster(),
-                            properties.getRedisSentinelNodes(), ConfigCenterProperties.SYSTEM_DB, password),
+                            properties.getRedisSentinelNodes(), ConfigCenterProperties.SYSTEM_DB, username, password),
                     clientConfig);
         } else {
             RedisStandaloneConfiguration redisConfig = new RedisStandaloneConfiguration();
             redisConfig.setHostName(properties.getRedisHost());
             redisConfig.setPort(properties.getRedisPort());
             redisConfig.setDatabase(ConfigCenterProperties.SYSTEM_DB);
+            if (username != null && !username.isEmpty()) {
+                redisConfig.setUsername(username);
+            }
             if (password != null && !password.isEmpty()) {
                 redisConfig.setPassword(password);
             }
@@ -284,13 +293,17 @@ public class ConfigCenterAutoConfiguration
      * @param master        Sentinel 主节点名称
      * @param sentinelNodes 逗号分隔的 Sentinel 节点列表，格式为 {@code host:port}
      * @param database      目标 DB 编号
+     * @param username      Redis 用户名（Redis 6+ ACL，空则不设置）
      * @param password      Redis 密码（可为 null）
      */
     private static RedisSentinelConfiguration buildSentinelConfig(
-            String master, String sentinelNodes, int database, String password) {
+            String master, String sentinelNodes, int database, String username, String password) {
         RedisSentinelConfiguration config = new RedisSentinelConfiguration();
         config.setMaster(master);
         config.setDatabase(database);
+        if (username != null && !username.isEmpty()) {
+            config.setUsername(username);
+        }
         if (password != null && !password.isEmpty()) {
             config.setPassword(password);
         }
@@ -325,12 +338,15 @@ public class ConfigCenterAutoConfiguration
     @Bean
     @ConditionalOnMissingBean
     public CekManager cekManager(@Qualifier("configCenterCekStore") RedisCekStore configCenterCekStore) {
-        CekManager manager = new CekManager(
+        // 客户端只读：不调用 initIfAbsent()。
+        // CEK 的生成与初始化是管理端（ConfigController）的职责，
+        // 客户端 Redis 账号仅有 read 权限，执行 SETNX 写操作会被 ACL 拒绝导致启动失败。
+        // 若 CEK 不存在，说明管理端尚未完成初始化，解密时会通过 getCek() 返回 null 并报错，
+        // 给出明确的错误信息，而不是由客户端自行生成一个与管理端不一致的 CEK。
+        return new CekManager(
                 configCenterCekStore,
                 properties.getNamespace(),
                 properties.getCek().getCurrentVersion());
-        manager.initIfAbsent();
-        return manager;
     }
 
     @Bean
@@ -556,7 +572,9 @@ public class ConfigCenterAutoConfiguration
             AppRegistryService registryService = applicationContext.getBean(AppRegistryService.class);
             registryService.start();
         } catch (org.springframework.beans.factory.NoSuchBeanDefinitionException ignored) {
-            log.debug("应用注册功能已关闭（registry.enabled=false）");
+            log.info("配置中心应用注册功能已关闭（niming.lite.config.center.registry.enabled=false），"
+                    + "管理后台将无法感知该实例在线状态。"
+                    + "如需在管理后台可见，请移除该配置项或将其设为 true，并确保 Redis 账号具有 DB0 写权限。");
         }
 
         log.info("配置中心启动完成，定时同步间隔: {}s", properties.getSyncIntervalSeconds());

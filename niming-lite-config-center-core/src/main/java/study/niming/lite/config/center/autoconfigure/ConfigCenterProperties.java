@@ -21,6 +21,13 @@ public class ConfigCenterProperties {
     private String redisHost = "127.0.0.1";
     private int redisPort = 6379;
     /**
+     * Redis 用户名（Redis 6+ ACL 认证）。
+     * <p>
+     * 留空时退化为无用户名的 {@code AUTH password} 模式，兼容旧版 Redis。
+     * 通过环境变量注入，禁止明文写入配置文件。
+     */
+    private String redisUsername = "";
+    /**
      * Redis 密码，通过环境变量注入，禁止明文写入配置文件。
      * <p>
      * 内部以 {@code char[]} 存储，避免 {@code String} 在 JVM 堆中长期驻留，
@@ -137,6 +144,7 @@ public class ConfigCenterProperties {
         return "ConfigCenterProperties{"
                 + "redisHost='" + redisHost + '\''
                 + ", redisPort=" + redisPort
+                + ", redisUsername='" + (redisUsername != null && !redisUsername.isEmpty() ? redisUsername : "(none)") + '\''
                 + ", redisPassword='***'"
                 + ", redisMode='" + redisMode + '\''
                 + ", env='" + env + '\''
@@ -156,6 +164,9 @@ public class ConfigCenterProperties {
 
     public int getRedisPort() { return redisPort; }
     public void setRedisPort(int redisPort) { this.redisPort = redisPort; }
+
+    public String getRedisUsername() { return redisUsername; }
+    public void setRedisUsername(String redisUsername) { this.redisUsername = redisUsername == null ? "" : redisUsername; }
 
     /**
      * Spring {@link org.springframework.boot.context.properties.ConfigurationProperties} Binder

@@ -295,7 +295,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         try {
             try {
                 rawRedis = new RawRedisClient(cfg.redisHost, cfg.redisPort,
-                        cfg.redisPassword, cfg.redisDb, cfg.eagerTimeoutMs);
+                        cfg.redisUsername, cfg.redisPassword, cfg.redisDb, cfg.eagerTimeoutMs);
                 rawCekDecryptor = new RawCekDecryptor(rawRedis, cfg.namespace, cfg.cekVersion);
                 log.info("EagerValue 加载：Redis 原生连接成功 {}:{}/db{}",
                         cfg.redisHost, cfg.redisPort, cfg.redisDb);
@@ -403,7 +403,15 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         private final OutputStream out;
         private final InputStream rawIn;
 
-        RawRedisClient(String host, int port, char[] password, int db, int timeoutMs)
+        /**
+         * @param host      Redis 主机
+         * @param port      Redis 端口
+         * @param username  Redis 用户名（Redis 6+ ACL，传 null 或空字符串则退化为无用户名的 AUTH password）
+         * @param password  Redis 密码（char[] 以减少内存驻留，使用后由调用方清零）
+         * @param db        目标 DB 编号
+         * @param timeoutMs 连接与读取超时（毫秒）
+         */
+        RawRedisClient(String host, int port, String username, char[] password, int db, int timeoutMs)
                 throws Exception {
             socket = new Socket();
             socket.connect(new java.net.InetSocketAddress(host, port), timeoutMs);
@@ -414,7 +422,15 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 // 将 char[] 转为 UTF-8 字节流发送 AUTH 命令，发完立即清零临时字节数组
                 byte[] pwdBytes = new String(password).getBytes(StandardCharsets.UTF_8);
                 try {
-                    sendCommandBytes("AUTH", pwdBytes);
+                    boolean hasUsername = username != null && !username.isEmpty();
+                    if (hasUsername) {
+                        // Redis 6+ ACL：AUTH username password
+                        byte[] userBytes = username.getBytes(StandardCharsets.UTF_8);
+                        sendCommandBytesAuth(userBytes, pwdBytes);
+                    } else {
+                        // 兼容旧版 Redis：AUTH password
+                        sendCommandBytes("AUTH", pwdBytes);
+                    }
                 } finally {
                     Arrays.fill(pwdBytes, (byte) 0);
                 }
@@ -447,7 +463,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         }
 
         /**
-         * 发送含敏感字节参数的 RESP 命令（用于 AUTH）。
+         * 发送含敏感字节参数的 RESP 命令（用于无用户名的 AUTH password）。
          * <p>
          * 调用方负责在 finally 块中清零 {@code sensitiveArg}，
          * 本方法不持有该字节数组的引用，发送完成后即可清零。
@@ -477,6 +493,36 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             out.write("\r\n".getBytes(StandardCharsets.UTF_8));
             out.flush();
             // sensitiveArg 由调用方在 finally 块中清零，本方法不再持有其引用
+        }
+
+        /**
+         * 发送 Redis 6+ ACL 认证命令：AUTH username password（3 个参数）。
+         * <p>
+         * 直接向 {@code out} 流逐段写入各 RESP 帧，不经过 {@link java.io.ByteArrayOutputStream} 中转，
+         * 避免密码字节在中间缓冲区中残留无法清零。
+         * 调用方负责在 finally 块中清零 {@code pwdBytes}。
+         *
+         * @param userBytes 用户名字节数组（非敏感，无需清零）
+         * @param pwdBytes  密码字节数组（调用方负责清零）
+         */
+        private void sendCommandBytesAuth(byte[] userBytes, byte[] pwdBytes) throws Exception {
+            byte[] cmdBytes = "AUTH".getBytes(StandardCharsets.UTF_8);
+            // *3\r\n  (AUTH + username + password)
+            out.write(("*3\r\n").getBytes(StandardCharsets.UTF_8));
+            // $<cmdLen>\r\n<cmd>\r\n
+            out.write(("$" + cmdBytes.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write(cmdBytes);
+            out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            // $<userLen>\r\n<username>\r\n
+            out.write(("$" + userBytes.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write(userBytes);
+            out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            // $<pwdLen>\r\n<password>\r\n
+            out.write(("$" + pwdBytes.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write(pwdBytes);
+            out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            // pwdBytes 由调用方在 finally 块中清零，本方法不再持有其引用
         }
 
         /** 从字节流读取一行（以 \r\n 结尾），返回不含 \r\n 的字符串 */
@@ -704,6 +750,10 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         String redisHost;
         int    redisPort;
         /**
+         * Redis 用户名（Redis 6+ ACL 认证，留空则退化为无用户名的 AUTH password 模式）。
+         */
+        String redisUsername;
+        /**
          * Redis 密码以 {@code char[]} 存储，避免 {@code String} 在 JVM 堆中长期驻留。
          * 使用完毕后由 {@link #loadEagerProperties} 调用 {@link Arrays#fill} 主动清零。
          */
@@ -719,6 +769,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             EagerLoadConfig cfg = new EagerLoadConfig();
             cfg.redisHost     = env.getProperty("niming.lite.config.center.redis-host", "127.0.0.1");
             cfg.redisPort     = Integer.parseInt(env.getProperty("niming.lite.config.center.redis-port", "6379"));
+            cfg.redisUsername = env.getProperty("niming.lite.config.center.redis-username", "");
             String rawPwd = env.getProperty("niming.lite.config.center.redis-password", "");
             cfg.redisPassword = rawPwd.toCharArray();
             // rawPwd 是 String，不可变，无法清零其底层 char[]，但不再持有引用，GC 后可回收。
@@ -772,7 +823,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             String json;
             try {
                 db0Client = new RawRedisClient(cfg.redisHost, cfg.redisPort,
-                        pwdClone, 0, cfg.eagerTimeoutMs);
+                        cfg.redisUsername, pwdClone, 0, cfg.eagerTimeoutMs);
                 json = db0Client.get(appKey);
             } catch (Exception e) {
                 throw new IllegalStateException(

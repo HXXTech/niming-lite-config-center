@@ -101,7 +101,7 @@
 **US-11 两级密钥保护**
 作为运维人员，我希望加密密钥本身也受到保护，不直接以明文存储在 Redis 中，这样即使 Redis 数据泄露，攻击者也无法解密配置。
 
-验收标准：采用 RootKey → CEK 两级密钥体系；RootKey 存储在本地文件系统（建议权限 400），CEK 由 RootKey 加密后存储在 Redis；实际配置值由 CEK 加密；RootKey 使用后立即在 `finally` 块中清零，不以 `String` 形式存储。
+验收标准：采用 RootKey → CEK 两级密钥体系；RootKey 存储在本地文件系统（建议权限 400），CEK 由 RootKey 加密后存储在 Redis；实际配置值由 CEK 加密；RootKey 使用后立即在 `finally` 块中清零，不以 `String` 形式存储。CEK 的生成与初始化（`initIfAbsent`）由管理端负责，客户端 Starter 不执行任何 CEK 写操作，仅读取和解密 CEK，从而支持客户端 Redis 账号仅授予读权限。
 
 **US-12 密钥轮换**
 作为运维人员，我希望定期更换加密密钥，并且轮换过程不影响线上服务的正常解密，不需要停机维护。
@@ -244,7 +244,7 @@
 **US-26 应用自动注册**
 作为业务开发者，我希望服务启动后自动向配置中心注册自身信息，这样运维人员无需手动维护应用列表，管理后台就能感知到哪些应用在使用配置中心，且历史下线记录也能保留以便管理后台更新配置。
 
-验收标准：Starter 初始化完成后向 Redis 写入注册记录（不设置 TTL，永久保留），Redis key 格式为 `config-center:registry:{env}:{namespace}:{appName}:{instanceId}`，Value 包含 appName、instanceId、IP、env、namespace、online、lastHeartbeat、startTime；后台线程每 30 秒更新 lastHeartbeat（不设置 TTL）；服务正常下线时通过 JVM ShutdownHook 将 `online` 字段置为 `false`，记录保留不删除；服务异常宕机时记录永久保留，管理后台根据心跳时间判断离线；注册功能可通过 `niming.lite.config.center.registry.enabled=false` 单独关闭。
+验收标准：Starter 初始化完成后向 Redis 写入注册记录（不设置 TTL，永久保留），Redis key 格式为 `config-center:registry:{env}:{namespace}:{appName}:{instanceId}`，Value 包含 appName、instanceId、IP、env、namespace、online、lastHeartbeat、startTime；后台线程每 30 秒更新 lastHeartbeat（不设置 TTL）；服务正常下线时通过 JVM ShutdownHook 将 `online` 字段置为 `false`，记录保留不删除；服务异常宕机时记录永久保留，管理后台根据心跳时间判断离线；注册功能可通过 `niming.lite.config.center.registry.enabled=false` 单独关闭。若客户端 Redis 账号无写权限（ACL NOPERM 或 READONLY 错误），注册与心跳功能自动降级：连续 3 次心跳失败后停止心跳线程，不影响配置读取功能；可通过 `registry.enabled=false` 显式关闭以彻底避免写操作。
 
 **US-27 应用感知与快速切换**
 作为运维人员，我希望管理后台能展示所有应用（含历史离线应用），并通过在线/离线状态区分，切换 namespace/env 时直接从列表选择，不需要凭记忆手动输入，这样能减少误操作、提升效率。

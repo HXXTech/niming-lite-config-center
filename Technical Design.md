@@ -270,6 +270,8 @@ CEK 在 Redis 中的存储格式：Key = `{namespace}:cek:{version}`，Value = R
 
 **跨 DB CEK 读取（MultiDbCekStoreAdapter）**：不同 namespace 的 CEK 存储在各自业务 DB 中（如 `mail-box:cek:1` 存储在 DB5，即 `mail-box` 应用的 `assignedDb`）。CEK Key 格式为 `{namespace}:cek:{version}`，客户端只读取自己 namespace 对应 DB 中的 CEK，不会跨 namespace 读取。`MultiDbCekStoreAdapter` 封装 `MultiDbRedisManager`，在读写 CEK 时自动切换到指定 DB，解决固定在 DB0 读取导致跨 DB namespace 解密失败的问题。`ConfigController.getCekManagerForNamespace(int db, String namespace, String env)` 按 `db:namespace:env` 三元组缓存 CekManager，避免重复构建；env 由 `resolveEnvByDb(db)` 反查得到，用于定位 `{namespace}-{env}-root.key` 文件（见 9.9 节）。
 
+**客户端只读设计**：CEK 的生成与初始化（`initIfAbsent`）是管理端的职责，客户端 Starter 不执行任何 CEK 写操作。客户端的 `cekManager` Bean 仅负责读取和解密 CEK，不调用 `initIfAbsent()`。这一设计使客户端 Redis 账号可以仅授予读权限，不需要写权限。
+
 ### 5.4 密钥安全规范
 
 - Redis 密码以 `char[]` 存储，建立连接后调用 `wipePassword()` 清零；`getRedisPasswordAsString()` 每次从 `char[]` 重新构造临时字符串，不缓存 `String` 对象
@@ -582,6 +584,8 @@ online == true  且  (now - lastHeartbeat) ≤ 90_000ms
 
 `/api/nav` 中，一个 namespace 下只要有一个实例在线，整个 entry 就标记为在线。
 
+**只读账号降级行为**：若客户端 Redis 账号无写权限（ACL NOPERM 或 READONLY 错误），`AppRegistryService` 会识别该错误并自动降级：连续 3 次心跳失败后停止心跳线程（幂等停止，不抛出异常），配置读取功能不受影响。可通过 `niming.lite.config.center.registry.enabled=false` 显式关闭注册功能，彻底避免写操作。
+
 ### 9.6 配置批量复制流程（copy 接口）
 
 `POST /api/configs/copy` 接口接收以下请求体：
@@ -660,10 +664,13 @@ java \
   --server.port=8081 \
   --niming.lite.config.center.redis-host=127.0.0.1 \
   --niming.lite.config.center.redis-port=6379 \
+  --niming.lite.config.center.redis-username=${CONFIG_CENTER_REDIS_USERNAME} \
   --niming.lite.config.center.namespace=default \
   --niming.lite.config.center.env=prod \
   --niming.lite.config.center.root-key-dir=/secure/keys
 ```
+
+> `redis-username` 为可选参数，仅在 Redis 服务端启用了 ACL 多用户认证时需要配置。
 
 管理端使用 `root-key-dir` 指定密钥目录，目录下按 `{namespace}-{env}-root.key` 命名规则存放各应用的密钥文件，env 由 `resolveEnvByDb` 从 `env-db-mapping` 反查得到。
 
@@ -780,10 +787,11 @@ niming:
           - 192.168.1.10:26379
           - 192.168.1.11:26379
           - 192.168.1.12:26379
+        redis-username: ${CONFIG_CENTER_REDIS_USERNAME:}  # Redis 6+ ACL 用户名，可选
         redis-password: ${CONFIG_CENTER_REDIS_PASSWORD:}  # 主从节点密码
 ```
 
-**连接工厂构建**：`redis-mode=sentinel` 时，`ConfigCenterAutoConfiguration` 使用 `RedisSentinelConfiguration` 替代 `RedisStandaloneConfiguration` 构建 Lettuce 连接工厂，`redis-host`/`redis-port` 在此模式下不生效。
+**连接工厂构建**：`redis-mode=sentinel` 时，`ConfigCenterAutoConfiguration` 使用 `RedisSentinelConfiguration` 替代 `RedisStandaloneConfiguration` 构建 Lettuce 连接工厂，`redis-host`/`redis-port` 在此模式下不生效。若配置了 `redis-username`，连接工厂会调用 `setUsername()` 传入用户名，Lettuce 在认证时自动使用 `AUTH username password`（Redis 6+ ACL 三参数认证）；未配置时使用 `AUTH password`（传统两参数认证）。单机模式（`RedisStandaloneConfiguration`）的认证逻辑与此相同。
 
 **DB 隔离**：哨兵模式下 DB 隔离策略与单机模式完全一致，仍通过 DB0 准入记录自动发现 `assignedDb`，`env-db-mapping` 配置语义不变。
 
