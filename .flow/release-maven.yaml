@@ -1,0 +1,25 @@
+# ============================================================
+# niming-lite-config-center 发布流水线
+# 触发：推送 v* Tag → mvn deploy 到云效制品仓库
+# ============================================================
+name: niming-lite-config-center-release
+triggers:
+  push:
+    tags:
+      - "v*"
+
+stages:
+  - stage: deploy
+    name: 发布到云效制品仓库
+    jobs:
+      - job: maven-deploy
+        component: linux-cpu4g
+        steps:
+          - name: Maven 发布
+            type: mavenBuild
+            with:
+              jdk: "1.8"
+              maven: "3.9"
+              workDir: ./
+              goals: clean deploy -DskipTests -B
+              # 云效流水线会自动注入 settings.xml 认证，无需手动配置

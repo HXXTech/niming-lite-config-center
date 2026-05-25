@@ -71,6 +71,23 @@
         </dependencies>
     </dependencyManagement>
 
+    <!-- ============================================================ -->
+    <!-- 云效制品仓库：mvn deploy 将 jar 发布到此仓库             -->
+    <!-- 替换 {企业ID} 为你的云效企业 ID（可从云效控制台 URL 获取）  -->
+    <!-- ============================================================ -->
+    <distributionManagement>
+        <repository>
+            <id>sanyecao-maven</id>
+            <name>云效私有 Maven 仓库</name>
+            <url>https://packages.aliyun.com/{企业ID}/sanyecao-maven/maven/releases</url>
+        </repository>
+        <snapshotRepository>
+            <id>sanyecao-maven-snapshot</id>
+            <name>云效私有 Maven 仓库（快照）</name>
+            <url>https://packages.aliyun.com/{企业ID}/sanyecao-maven/maven/snapshots</url>
+        </snapshotRepository>
+    </distributionManagement>
+
     <build>
         <pluginManagement>
             <plugins>
