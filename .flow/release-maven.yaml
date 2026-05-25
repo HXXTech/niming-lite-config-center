@@ -21,5 +21,5 @@ stages:
               jdk: "1.8"
               maven: "3.9"
               workDir: ./
-              goals: clean deploy -DskipTests -B
-              # 云效流水线会自动注入 settings.xml 认证，无需手动配置
+              goals: clean deploy -DskipTests -B -s settings.xml
+              # settings.xml 从云效制品仓库 → 仓库指南下载，放于代码根目录
