@@ -79,12 +79,12 @@
         <repository>
             <id>sanyecao-maven</id>
             <name>云效私有 Maven 仓库</name>
-            <url>https://packages.aliyun.com/{企业ID}/sanyecao-maven/maven/releases</url>
+            <url>https://packages.aliyun.com/69d67a2df4aadfa1ed7d6616/maven/repo-qumqb</url>
         </repository>
         <snapshotRepository>
             <id>sanyecao-maven-snapshot</id>
             <name>云效私有 Maven 仓库（快照）</name>
-            <url>https://packages.aliyun.com/{企业ID}/sanyecao-maven/maven/snapshots</url>
+            <url>https://packages.aliyun.com/69d67a2df4aadfa1ed7d6616/maven/repo-qumqb</url>
         </snapshotRepository>
     </distributionManagement>
 
