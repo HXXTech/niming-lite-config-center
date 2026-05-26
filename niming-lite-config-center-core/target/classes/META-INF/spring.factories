@@ -1,5 +1,0 @@
-org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
-  study.niming.lite.config.center.autoconfigure.ConfigCenterAutoConfiguration
-
-org.springframework.boot.env.EnvironmentPostProcessor=\
-  study.niming.lite.config.center.autoconfigure.ConfigCenterEnvironmentPostProcessor
