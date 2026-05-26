@@ -1,0 +1,100 @@
+{
+  "groups": [
+    {
+      "name": "niming.lite.config.center",
+      "type": "study.niming.lite.config.center.manager.ManagerProperties",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties"
+    },
+    {
+      "name": "niming.lite.config.center.cek",
+      "type": "study.niming.lite.config.center.manager.ManagerProperties$Cek",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties",
+      "sourceMethod": "getCek()"
+    }
+  ],
+  "properties": [
+    {
+      "name": "niming.lite.config.center.cek.current-version",
+      "type": "java.lang.Integer",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties$Cek",
+      "defaultValue": 1
+    },
+    {
+      "name": "niming.lite.config.center.env",
+      "type": "java.lang.String",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties",
+      "defaultValue": "prod"
+    },
+    {
+      "name": "niming.lite.config.center.env-db-mapping",
+      "type": "java.util.Map<java.lang.String,java.util.List<java.lang.Integer>>",
+      "description": "各环境对应的 Redis DB 编号列表（一对多）。 <p> 一个 env 可对应多个 DB，一个 DB 只能属于一个 env。 注册应用时从该 env 的可用 DB 列表中选择一个分配给应用。 管理端同时用此映射按 DB 编号反查 env（key 中无 env 段，只能靠 DB 反推）。 <p> 示例： <pre> env-db-mapping:   prod:    [1, 2]   staging: [3]   test:    [4, 5] <\/pre>",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties"
+    },
+    {
+      "name": "niming.lite.config.center.namespace",
+      "type": "java.lang.String",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties",
+      "defaultValue": "default"
+    },
+    {
+      "name": "niming.lite.config.center.redis-host",
+      "type": "java.lang.String",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties",
+      "defaultValue": "127.0.0.1"
+    },
+    {
+      "name": "niming.lite.config.center.redis-mode",
+      "type": "java.lang.String",
+      "description": "Redis 连接模式：{@code standalone}（默认，含主从）或 {@code sentinel}。",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties",
+      "defaultValue": "standalone"
+    },
+    {
+      "name": "niming.lite.config.center.redis-password",
+      "type": "java.lang.String",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "niming.lite.config.center.redis-port",
+      "type": "java.lang.Integer",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties",
+      "defaultValue": 6379
+    },
+    {
+      "name": "niming.lite.config.center.redis-sentinel-master",
+      "type": "java.lang.String",
+      "description": "Sentinel 模式下的主节点名称",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties",
+      "defaultValue": "mymaster"
+    },
+    {
+      "name": "niming.lite.config.center.redis-sentinel-nodes",
+      "type": "java.lang.String",
+      "description": "Sentinel 节点列表，逗号分隔，格式为 {@code host:port}。",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "niming.lite.config.center.redis-username",
+      "type": "java.lang.String",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "niming.lite.config.center.root-key-dir",
+      "type": "java.lang.String",
+      "description": "应用 rootkey 存储目录。 <p> manager 仅在该目录下按 namespace+env 读写 rootkey 文件， 命名规则为 {@code {namespace}-{env}-root.key}（如 {@code mail-box-prod-root.key}）。 <p> 示例配置： <pre> niming.lite.config.center.root-key-dir: \/secure\/keys <\/pre> 对应目录结构： <pre> \/secure\/keys\/   mail-box-prod-root.key   mail-box-staging-root.key   order-service-prod-root.key <\/pre>",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "niming.lite.config.center.scan-dbs",
+      "type": "java.util.List<java.lang.Integer>",
+      "description": "需要扫描的 Redis DB 编号列表。 <p> 管理后台启动时不绑定固定 DB，而是遍历此列表中的所有 DB， 聚合展示全部配置，无需运维人员手动指定 DB。 <p> 默认扫描 DB 0~5，可在 application.yml 中按实际环境调整： <pre> niming.lite.config.center.scan-dbs: 0,1,2,3 <\/pre>",
+      "sourceType": "study.niming.lite.config.center.manager.ManagerProperties"
+    }
+  ],
+  "hints": []
+}

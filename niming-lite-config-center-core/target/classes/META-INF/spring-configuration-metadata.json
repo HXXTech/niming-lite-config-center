@@ -1,0 +1,126 @@
+{
+  "groups": [
+    {
+      "name": "niming.lite.config.center",
+      "type": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties"
+    },
+    {
+      "name": "niming.lite.config.center.cek",
+      "type": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties$Cek",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "sourceMethod": "getCek()"
+    },
+    {
+      "name": "niming.lite.config.center.registry",
+      "type": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties$Registry",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "sourceMethod": "getRegistry()"
+    }
+  ],
+  "properties": [
+    {
+      "name": "niming.lite.config.center.cek.current-version",
+      "type": "java.lang.Integer",
+      "description": "当前 CEK 版本号，轮换时更新",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties$Cek",
+      "defaultValue": 1
+    },
+    {
+      "name": "niming.lite.config.center.connect-timeout-ms",
+      "type": "java.lang.Integer",
+      "description": "Redis 连接超时（ms），超时后降级至本地配置",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "defaultValue": 3000
+    },
+    {
+      "name": "niming.lite.config.center.eager-timeout-ms",
+      "type": "java.lang.Integer",
+      "description": "{@link study.niming.lite.config.center.annotation.EagerValue} 优先加载超时（ms）。 在 EnvironmentPostProcessor 阶段同步拉取配置时的 Redis 连接超时。 超时后降级到本地缓存；若本地缓存也无值且无默认则启动失败。",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "defaultValue": 5000
+    },
+    {
+      "name": "niming.lite.config.center.env",
+      "type": "java.lang.String",
+      "description": "当前环境标识，用于从 DB0 查询对应 DB 编号",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "defaultValue": "prod"
+    },
+    {
+      "name": "niming.lite.config.center.load-order",
+      "type": "java.lang.String",
+      "description": "配置源加载顺序，逗号分隔",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "defaultValue": "redis,local,custom"
+    },
+    {
+      "name": "niming.lite.config.center.namespace",
+      "type": "java.lang.String",
+      "description": "服务命名空间，默认取 spring.application.name",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties"
+    },
+    {
+      "name": "niming.lite.config.center.redis-host",
+      "type": "java.lang.String",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "defaultValue": "127.0.0.1"
+    },
+    {
+      "name": "niming.lite.config.center.redis-mode",
+      "type": "java.lang.String",
+      "description": "Redis 连接模式：{@code standalone}（默认，含主从）或 {@code sentinel}。 <ul>   <li>{@code standalone} — 直连单节点或主从架构的主节点，通过 redis-host\/redis-port 指定<\/li>   <li>{@code sentinel}   — 通过 Sentinel 自动发现主节点，需配置 redis-sentinel-master 和 redis-sentinel-nodes<\/li> <\/ul>",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "defaultValue": "standalone"
+    },
+    {
+      "name": "niming.lite.config.center.redis-port",
+      "type": "java.lang.Integer",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "defaultValue": 6379
+    },
+    {
+      "name": "niming.lite.config.center.redis-sentinel-master",
+      "type": "java.lang.String",
+      "description": "Sentinel 模式下的主节点名称（对应 sentinel.conf 中的 sentinel monitor 名称）",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "defaultValue": "mymaster"
+    },
+    {
+      "name": "niming.lite.config.center.redis-sentinel-nodes",
+      "type": "java.lang.String",
+      "description": "Sentinel 节点列表，逗号分隔，格式为 {@code host:port}。 示例：{@code 127.0.0.1:26379,127.0.0.1:26380,127.0.0.1:26381}",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "niming.lite.config.center.redis-username",
+      "type": "java.lang.String",
+      "description": "Redis 用户名（Redis 6+ ACL 认证）。 <p> 留空时退化为无用户名的 {@code AUTH password} 模式，兼容旧版 Redis。 通过环境变量注入，禁止明文写入配置文件。",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "defaultValue": ""
+    },
+    {
+      "name": "niming.lite.config.center.registry.enabled",
+      "type": "java.lang.Boolean",
+      "description": "是否启用应用自动注册，默认开启。 设为 false 时 AppRegistryService Bean 不会被创建，管理后台将看不到该实例。",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties$Registry",
+      "defaultValue": true
+    },
+    {
+      "name": "niming.lite.config.center.sync-interval-seconds",
+      "type": "java.lang.Integer",
+      "description": "定时全量同步间隔（秒）",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "defaultValue": 30
+    },
+    {
+      "name": "niming.lite.config.center.sync-threads",
+      "type": "java.lang.Integer",
+      "description": "全量同步线程池线程数。 <p> 全量同步时所有字段并发提交到该线程池，线程数应根据业务方配置字段数量调整。 默认 4，对于字段数较多的场景可适当增大。",
+      "sourceType": "study.niming.lite.config.center.autoconfigure.ConfigCenterProperties",
+      "defaultValue": 4
+    }
+  ],
+  "hints": []
+}
