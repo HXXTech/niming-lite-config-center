@@ -1,6 +1,10 @@
 # ========== 构建阶段 ==========
-FROM maven:3.9-eclipse-temurin-8 AS builder
+# 使用阿里云 Dragonwell 镜像（国内可访问，兼容 OpenJDK 8）
+FROM registry.cn-hangzhou.aliyuncs.com/dragonwell/dragonwell:8-anolis AS builder
 WORKDIR /app
+
+# 安装 Maven
+RUN yum install -y maven && ln -s /usr/share/maven/bin/mvn /usr/bin/mvn
 
 # 1. 复制所有 pom.xml（利用 Docker 缓存层，pom 不变则跳过下载）
 COPY pom.xml .
@@ -23,8 +27,8 @@ COPY niming-lite-config-center-manager/src     niming-lite-config-center-manager
 RUN mvn clean package -pl niming-lite-config-center-manager -am -DskipTests -B -q
 
 # ========== 运行阶段 ==========
-FROM eclipse-temurin:8-jre-alpine
-RUN apk add --no-cache curl
+FROM registry.cn-hangzhou.aliyuncs.com/dragonwell/dragonwell:8-anolis
+RUN yum install -y curl && yum clean all
 WORKDIR /app
 
 COPY --from=builder /app/niming-lite-config-center-manager/target/*.jar app.jar
