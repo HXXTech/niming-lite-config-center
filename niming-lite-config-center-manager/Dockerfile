@@ -1,5 +1,5 @@
-FROM hub-mirror.c.163.com/library/openjdk:8-jre-alpine
-RUN apk add --no-cache curl
+FROM alpine:3.17
+RUN apk add --no-cache openjdk8-jre curl
 WORKDIR /app
 
 COPY niming-lite-config-center-manager/target/*.jar app.jar
