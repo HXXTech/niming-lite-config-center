@@ -1,5 +1,7 @@
-FROM registry.cn-hangzhou.aliyuncs.com/alinux3/alinux3:latest
-RUN yum install -y java-1.8.0-openjdk curl && yum clean all
+FROM crpi-8eijiv5yllm0mryb-vpc.cn-hangzhou.personal.cr.aliyuncs.com/niming_study/niming_study_image_hub/openjdk:8-jre-alpine
+RUN apk add --no-cache curl tzdata && \
+    ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
+    echo "Asia/Shanghai" > /etc/timezone
 WORKDIR /app
 
 COPY niming-lite-config-center-manager/target/*.jar app.jar
