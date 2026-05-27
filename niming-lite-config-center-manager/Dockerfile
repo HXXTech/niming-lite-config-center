@@ -1,5 +1,5 @@
-FROM alpine:3.17
-RUN apk add --no-cache openjdk8-jre curl
+FROM registry.cn-hangzhou.aliyuncs.com/alinux3/alinux3:latest
+RUN yum install -y java-1.8.0-openjdk curl && yum clean all
 WORKDIR /app
 
 COPY niming-lite-config-center-manager/target/*.jar app.jar
