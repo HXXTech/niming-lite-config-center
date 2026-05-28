@@ -27,10 +27,14 @@ import java.nio.charset.StandardCharsets;
  * <p>
  * 前置条件：Redis 须开启 {@code notify-keyspace-events KEx}（或 {@code KEA}）。
  * 若订阅失败，组件自动退化为纯定时轮询模式。
+ *
+ * @author sanyecao
  */
 public class RedisKeyListener implements MessageListener {
 
     private static final Logger log = LoggerFactory.getLogger(RedisKeyListener.class);
+
+    private static final String CEK_KEY_PREFIX = "cek:";
 
     private final ConfigRefresher configRefresher;
     private final ConfigCenterProperties properties;
@@ -89,7 +93,7 @@ public class RedisKeyListener implements MessageListener {
             String configKey = fullKey.substring(keyPrefix.length());
 
             // 忽略 CEK 相关 Key 的变更通知
-            if (configKey.startsWith("cek:")) {
+            if (configKey.startsWith(CEK_KEY_PREFIX)) {
                 return;
             }
 

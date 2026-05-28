@@ -33,6 +33,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>
  * 配置刷新策略：Keyspace {@code set} 通知和定时同步均直接读 Redis（{@code getFromRedisOnly}），
  * 不走内存缓存和本地 YAML 降级链；Redis 不可用时跳过刷新，字段保持当前内存值不变。
+ *
+ * @author sanyecao
  */
 public class ConfigContextImpl implements ConfigContext {
 
@@ -130,7 +132,9 @@ public class ConfigContextImpl implements ConfigContext {
     @Override
     public String getSecure(String key) {
         String rawValue = loadRaw(key);
-        if (rawValue == null) return null;
+        if (rawValue == null) {
+            return null;
+        }
         return secureConfigLoader.decrypt(rawValue, key);
     }
 
@@ -270,7 +274,9 @@ public class ConfigContextImpl implements ConfigContext {
      * @param isRefreshPath 是否为配置刷新路径（{@code getFromRedisOnly} 调用时为 true）
      */
     private String loadFromRedis(String key, boolean isRefreshPath) {
-        if (!redisAvailable) return null;
+        if (!redisAvailable) {
+            return null;
+        }
         try {
             String redisKey = properties.buildRedisKey(key);
             String rawJson = redisTemplate.opsForValue().get(redisKey);

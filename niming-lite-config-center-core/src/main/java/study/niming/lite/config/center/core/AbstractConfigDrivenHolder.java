@@ -34,6 +34,7 @@ import study.niming.lite.config.center.api.ConfigDrivenHolder;
  * </ol>
  *
  * @param <T> 持有对象的类型
+ * @author sanyecao
  */
 public abstract class AbstractConfigDrivenHolder<T> implements ConfigDrivenHolder<T> {
 

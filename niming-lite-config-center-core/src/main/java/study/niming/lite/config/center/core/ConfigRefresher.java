@@ -25,6 +25,8 @@ import java.util.concurrent.TimeUnit;
  * <p>
  * <b>刷新失败重试策略</b>：最多重试 {@value #MAX_RETRY} 次，采用指数退避（1s/2s/4s），
  * 重试逻辑在独立的后台线程池中异步执行，不阻塞 Keyspace 监听线程。
+ *
+ * @author sanyecao
  */
 public class ConfigRefresher {
 
@@ -231,8 +233,11 @@ public class ConfigRefresher {
                 retryScheduler.schedule(
                         () -> submitWithRetry(binding, source, 2)
                                 .whenComplete((v, ex) -> {
-                                    if (ex != null) future.completeExceptionally(ex);
-                                    else future.complete(null);
+                                    if (ex != null) {
+                                        future.completeExceptionally(ex);
+                                    } else {
+                                        future.complete(null);
+                                    }
                                 }),
                         INITIAL_RETRY_INTERVAL_MS, TimeUnit.MILLISECONDS);
             }
@@ -273,8 +278,11 @@ public class ConfigRefresher {
                     retryScheduler.schedule(
                             () -> submitWithRetry(binding, source, attempt + 1)
                                     .whenComplete((v, ex) -> {
-                                        if (ex != null) future.completeExceptionally(ex);
-                                        else future.complete(null);
+                                        if (ex != null) {
+                                            future.completeExceptionally(ex);
+                                        } else {
+                                            future.complete(null);
+                                        }
                                     }),
                             delayMs, TimeUnit.MILLISECONDS);
                 } else {
@@ -342,7 +350,9 @@ public class ConfigRefresher {
             // static 字段 bean 为 null，field.get(null) 是 Java 反射规范的正确用法；
             // 实例字段 bean 为 Bean 实例，field.get(bean) 读取实例字段值。
             Object oldObj = field.get(bean);
-            if (oldObj == null) return null;
+            if (oldObj == null) {
+                return null;
+            }
             // 基础类型 / String 直接转字符串，与 Redis 存储格式一致
             if (oldObj instanceof String
                     || oldObj instanceof Number

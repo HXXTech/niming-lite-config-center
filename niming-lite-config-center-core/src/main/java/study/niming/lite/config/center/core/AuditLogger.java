@@ -15,6 +15,8 @@ import java.time.Instant;
  * <p>
  * 防膨胀：普通配置的 before/after 值超过 {@value #MAX_VALUE_LENGTH} 字符时自动截断，
  * 防止大型 JSON 配置撑爆日志文件。
+ *
+ * @author sanyecao
  */
 public class AuditLogger {
 
@@ -34,7 +36,10 @@ public class AuditLogger {
     }
 
     public enum Result {
-        SUCCESS, FAILED
+        /** 变更成功 */
+        SUCCESS,
+        /** 变更失败 */
+        FAILED
     }
 
     private AuditLogger() {

@@ -16,6 +16,8 @@ import java.time.Instant;
  * 端点地址：{@code GET /actuator/config-center/health}
  * <p>
  * 暴露信息：Redis 连接状态、当前配置源、是否降级、上次同步时间、CEK 版本等。
+ *
+ * @author sanyecao
  */
 public class ConfigCenterHealthIndicator implements HealthIndicator {
 

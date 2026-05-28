@@ -13,6 +13,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * static 字段属于类而非实例，不受 GC 影响，因此无需清理死条目。
  * <p>
  * 实现 {@link ConfigIndex} 接口，与 {@link BeanConfigIndex}（实例字段索引）配合使用。
+ *
+ * @author sanyecao
  */
 public class StaticConfigIndex implements ConfigIndex {
 

@@ -24,6 +24,8 @@ import java.util.Set;
  *   <li>配置存在但类型转换失败 且 有默认值 → 使用默认值，打印 WARN</li>
  *   <li>配置存在但类型转换失败 且 无默认值 → 抛出异常，启动失败</li>
  * </ul>
+ *
+ * @author sanyecao
  */
 public class ConfigChecker {
 
@@ -83,7 +85,9 @@ public class ConfigChecker {
         }
         for (Field field : ReflectionUtils.getAllFields(clazz)) {
             ConfigValue cv = field.getAnnotation(ConfigValue.class);
-            if (cv == null) continue;
+            if (cv == null) {
+                continue;
+            }
 
             if (Modifier.isStatic(field.getModifiers())) {
                 // static 字段去重：同一字段可能被多个 Bean 实例重复扫描，只校验一次

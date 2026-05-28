@@ -8,6 +8,8 @@ import study.niming.lite.config.center.security.CekStore;
  * <p>
  * 使用配置中心专属的 {@code StringRedisTemplate} 读写 CEK，
  * 与业务 Redis 连接完全隔离。
+ *
+ * @author sanyecao
  */
 public class RedisCekStore implements CekStore {
 

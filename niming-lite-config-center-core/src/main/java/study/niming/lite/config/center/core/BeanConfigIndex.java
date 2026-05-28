@@ -26,6 +26,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * 注册 {@code rebuild} 内置回调，无需业务方手动添加 {@code @OnConfigChanged}。
  * <p>
  * 加密配置通过 {@link ConfigValue#encrypted()} 标识，索引阶段直接读取该属性。
+ *
+ * @author sanyecao
  */
 public class BeanConfigIndex implements ConfigIndex {
 
@@ -246,7 +248,9 @@ public class BeanConfigIndex implements ConfigIndex {
         int before = allFieldBindings.size();
         List<FieldBinding> aliveBindings = new ArrayList<>(before);
         for (FieldBinding b : allFieldBindings) {
-            if (b.isAlive()) aliveBindings.add(b);
+            if (b.isAlive()) {
+                aliveBindings.add(b);
+            }
         }
         if (aliveBindings.size() < before) {
             allFieldBindings.clear();
@@ -262,7 +266,9 @@ public class BeanConfigIndex implements ConfigIndex {
             int sizeBefore = list.size();
             List<FieldBinding> aliveList = new ArrayList<>(sizeBefore);
             for (FieldBinding b : list) {
-                if (b.isAlive()) aliveList.add(b);
+                if (b.isAlive()) {
+                    aliveList.add(b);
+                }
             }
             if (aliveList.size() < sizeBefore) {
                 list.clear();
@@ -282,7 +288,9 @@ public class BeanConfigIndex implements ConfigIndex {
             int sizeBefore = list.size();
             List<MethodBinding> aliveList = new ArrayList<>(sizeBefore);
             for (MethodBinding b : list) {
-                if (b.isAlive()) aliveList.add(b);
+                if (b.isAlive()) {
+                    aliveList.add(b);
+                }
             }
             if (aliveList.size() < sizeBefore) {
                 list.clear();
@@ -298,7 +306,9 @@ public class BeanConfigIndex implements ConfigIndex {
         int holderBefore = holderBeans.size();
         List<WeakReference<AbstractConfigDrivenHolder<?>>> aliveHolders = new ArrayList<>(holderBefore);
         for (WeakReference<AbstractConfigDrivenHolder<?>> ref : holderBeans) {
-            if (ref.get() != null) aliveHolders.add(ref);
+            if (ref.get() != null) {
+                aliveHolders.add(ref);
+            }
         }
         if (aliveHolders.size() < holderBefore) {
             holderBeans.clear();
@@ -339,7 +349,9 @@ public class BeanConfigIndex implements ConfigIndex {
         // 扫描 @OnConfigChanged 注解方法
         for (Method method : ReflectionUtils.getAllMethods(bean.getClass())) {
             OnConfigChanged ann = method.getAnnotation(OnConfigChanged.class);
-            if (ann == null) continue;
+            if (ann == null) {
+                continue;
+            }
             // 预先设置可访问，避免每次回调时重复调用 setAccessible
             method.setAccessible(true);
             for (String key : ann.keys()) {

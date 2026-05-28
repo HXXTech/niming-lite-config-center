@@ -21,6 +21,8 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * 共享同一套类型转换逻辑，仅在读取配置值时区分是否需要解密。
  * <p>
  * 并发安全：刷新操作加类级别写锁，POJO 类型先完成反序列化再原子替换引用。
+ *
+ * @author sanyecao
  */
 public class ConfigInjector {
 
@@ -42,6 +44,9 @@ public class ConfigInjector {
 
     /** lockMap 条目数超过此阈值时打印 WARN 日志 */
     private static final int LOCK_MAP_WARN_THRESHOLD = 200;
+
+    private static final String JSON_OBJ_PREFIX = "{";
+    private static final String JSON_ARR_PREFIX = "[";
 
     public ConfigInjector(ConfigContext configContext, SecureConfigLoader secureConfigLoader,
                            ObjectMapper objectMapper) {
@@ -224,7 +229,9 @@ public class ConfigInjector {
      * 对于泛型类型（如 List&lt;Foo&gt;、Map&lt;String, Bar&gt;），通过 {@link JavaType} 正确保留泛型信息。
      */
     public Object convertType(String value, Type genericType, String key) {
-        if (value == null) return null;
+        if (value == null) {
+            return null;
+        }
         try {
             // 先用简单类型匹配，处理非泛型的简单类型
             if (genericType instanceof Class<?>) {
@@ -295,8 +302,8 @@ public class ConfigInjector {
         // 仅对 JSON 对象 {} 或数组 [] 做语义比较，其余直接字符串比较
         String o = oldVal.trim();
         String n = newVal.trim();
-        if ((o.startsWith("{") || o.startsWith("[")) &&
-            (n.startsWith("{") || n.startsWith("["))) {
+        if ((o.startsWith(JSON_OBJ_PREFIX) || o.startsWith(JSON_ARR_PREFIX)) &&
+            (n.startsWith(JSON_OBJ_PREFIX) || n.startsWith(JSON_ARR_PREFIX))) {
             try {
                 JsonNode oldNode = objectMapper.readTree(o);
                 JsonNode newNode = objectMapper.readTree(n);

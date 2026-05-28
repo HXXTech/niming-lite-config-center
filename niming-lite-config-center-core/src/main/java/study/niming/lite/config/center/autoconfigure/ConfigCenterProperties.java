@@ -12,6 +12,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * Starter 启动时先连 Redis DB0（系统保留库），读取管理端写入的
  * {@code config-center:env-db-mapping} Key，查询当前 env 对应的 DB 编号，
  * 再建立业务 DB 连接。DB 分配由管理端集中维护，对业务开发者完全透明。
+ *
+ * @author sanyecao
  */
 @ConfigurationProperties(prefix = "niming.lite.config.center")
 public class ConfigCenterProperties {

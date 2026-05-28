@@ -37,6 +37,8 @@ import java.lang.reflect.Type;
  * 不依赖任何普通 Bean，不会触发 Spring 的"BeanPostProcessor 早期初始化"警告。
  * 实现 {@link PriorityOrdered} 并返回最高优先级，确保在所有其他
  * {@code BeanPostProcessor} 之前执行，保证字段赋值对后续处理器可见。
+ *
+ * @author sanyecao
  */
 public class EagerValueBeanPostProcessor
         implements InstantiationAwareBeanPostProcessor, EnvironmentAware, PriorityOrdered {

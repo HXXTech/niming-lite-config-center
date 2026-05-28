@@ -11,11 +11,27 @@ package study.niming.lite.config.center.api;
  *       保证刷新时同步更新本地 YAML。自定义实现若写操作较重，
  *       可选择不覆写此方法，避免刷新路径受到影响。</li>
  * </ul>
+ *
+ * @author sanyecao
  */
 public interface ConfigPersistent {
 
+    /**
+     * 从持久化存储加载配置值。
+     *
+     * @param namespace 命名空间
+     * @param key       配置 Key
+     * @return 配置值，不存在时返回 {@code null}
+     */
     String load(String namespace, String key);
 
+    /**
+     * 将配置值保存到持久化存储。
+     *
+     * @param namespace 命名空间
+     * @param key       配置 Key
+     * @param value     配置值
+     */
     void save(String namespace, String key, String value);
 
     /**
@@ -32,7 +48,18 @@ public interface ConfigPersistent {
         // 默认不写本地，自定义实现可按需覆写
     }
 
+    /**
+     * 从持久化存储删除配置。
+     *
+     * @param namespace 命名空间
+     * @param key       配置 Key
+     */
     void delete(String namespace, String key);
 
+    /**
+     * 返回持久化实现优先级，数字越小优先级越高。
+     *
+     * @return 优先级序号
+     */
     int order();
 }

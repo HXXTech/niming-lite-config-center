@@ -9,6 +9,8 @@ import java.lang.annotation.Target;
  * 优先加载配置注解，用于标注需要在 Spring Bean 初始化之前就绪的配置字段。
  * <p>
  * 适用场景：数据库连接池、Redis 连接工厂、ES 客户端等网络中间件的连接参数。
+ *
+ * @author sanyecao
  */
 @Target(ElementType.FIELD)
 @Retention(RetentionPolicy.RUNTIME)

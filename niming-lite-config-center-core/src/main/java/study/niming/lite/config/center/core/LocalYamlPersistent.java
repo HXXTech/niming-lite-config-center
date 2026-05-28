@@ -34,6 +34,8 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * <p>
  * 写文件原子性：采用"写临时文件 + {@link StandardCopyOption#ATOMIC_MOVE} rename"策略，
  * 进程崩溃时不会产生损坏的缓存文件，保证降级缓存始终可读。
+ *
+ * @author sanyecao
  */
 public class LocalYamlPersistent implements ConfigPersistent {
 
@@ -120,9 +122,13 @@ public class LocalYamlPersistent implements ConfigPersistent {
             }
             try (InputStream is = Files.newInputStream(filePath)) {
                 Map<String, Object> data = new Yaml().load(is);
-                if (data == null) return null;
+                if (data == null) {
+                    return null;
+                }
                 Map<String, Object> nsMap = (Map<String, Object>) data.get(namespace);
-                if (nsMap == null) return null;
+                if (nsMap == null) {
+                    return null;
+                }
                 Object value = nsMap.get(key);
                 return value != null ? String.valueOf(value) : null;
             } catch (IOException e) {
@@ -186,7 +192,9 @@ public class LocalYamlPersistent implements ConfigPersistent {
 
         lock.writeLock().lock();
         try {
-            if (!Files.exists(filePath)) return;
+            if (!Files.exists(filePath)) {
+                return;
+            }
 
             Map<String, Object> data;
             try (InputStream is = Files.newInputStream(filePath)) {
@@ -196,7 +204,9 @@ public class LocalYamlPersistent implements ConfigPersistent {
                 return;
             }
 
-            if (data == null) return;
+            if (data == null) {
+                return;
+            }
             Map<String, Object> nsMap = (Map<String, Object>) data.get(namespace);
             if (nsMap != null) {
                 nsMap.remove(key);

@@ -37,6 +37,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * 在 Spring {@code prepareEnvironment()} 阶段（Bean 初始化之前）执行，
  * 扫描 classpath 中所有标注了 {@link EagerValue} 的字段，
  * 同步从 Redis（或本地缓存）拉取对应配置，注册到 Spring {@code Environment}。
+ *
+ * @author sanyecao
  */
 @Order(Ordered.LOWEST_PRECEDENCE - 10)
 public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProcessor {
@@ -50,11 +52,30 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
 
     private static final int DEFAULT_EAGER_TIMEOUT_MS = 5000;
 
+    private static final String FALSE_STRING = "false";
+    private static final String COMMA = ",";
+    private static final String SYSTEM_ENVIRONMENT = "systemEnvironment";
+    private static final String PROTOCOL_NESTED = "nested";
+    private static final String PROTOCOL_NESTED_COLON = "nested:";
+    private static final String RESP_OK_PREFIX = "+";
+    private static final String RESP_ERR_PREFIX = "-";
+    private static final String RESP_BULK_PREFIX = "$";
+    private static final String RESP_NIL = "$-1";
+    private static final String JSON_ARRAY_START = "[";
+    private static final String STAR = "*";
+    private static final String CRLF = "\r\n";
+    private static final String CEK_KEY_PREFIX = "cek:";
+
+    /** 负号字符，用于解析 JSON 负数 */
+    private static final char CHAR_MINUS = '-';
+    private static final String RESP_GET_ERROR_PREFIX = "Redis GET 错误: ";
+    private static final int CEK_MAX_FALLBACK_VERSIONS = 2;
+
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment,
                                        SpringApplication application) {
         String enabled = environment.getProperty("niming.lite.config.center.enabled", "true");
-        if ("false".equalsIgnoreCase(enabled)) {
+        if (FALSE_STRING.equalsIgnoreCase(enabled)) {
             log.debug("配置中心已禁用，跳过 EagerValue 优先加载");
             return;
         }
@@ -70,9 +91,11 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
 
         String eagerKeysConfig = environment.getProperty("niming.lite.config.center.eager-keys", "");
         if (!eagerKeysConfig.trim().isEmpty()) {
-            for (String entry : eagerKeysConfig.split(",")) {
+            for (String entry : eagerKeysConfig.split(COMMA)) {
                 entry = entry.trim();
-                if (entry.isEmpty()) continue;
+                if (entry.isEmpty()) {
+                    continue;
+                }
                 boolean encrypted = entry.endsWith(":encrypted");
                 String key = encrypted ? entry.substring(0, entry.length() - ":encrypted".length()) : entry;
                 eagerKeys.add(new EagerKeyMeta(key, "", encrypted));
@@ -90,8 +113,8 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
 
         MutablePropertySources propertySources = environment.getPropertySources();
         MapPropertySource eagerSource = new MapPropertySource(PROPERTY_SOURCE_NAME, eagerProps);
-        if (propertySources.contains("systemEnvironment")) {
-            propertySources.addAfter("systemEnvironment", eagerSource);
+        if (propertySources.contains(SYSTEM_ENVIRONMENT)) {
+            propertySources.addAfter(SYSTEM_ENVIRONMENT, eagerSource);
         } else {
             propertySources.addFirst(eagerSource);
         }
@@ -106,7 +129,9 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         Set<Object> sources = application.getAllSources();
 
         for (Object source : sources) {
-            if (!(source instanceof Class)) continue;
+            if (!(source instanceof Class)) {
+                continue;
+            }
             Class<?> mainClass = (Class<?>) source;
             String basePackage = mainClass.getPackage() != null
                     ? mainClass.getPackage().getName() : "";
@@ -128,7 +153,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                     scanDirectory(new java.io.File(url.toURI()), basePackage, result, cl);
                 } else if ("jar".equals(protocol)) {
                     scanJar(url, packagePath, result, cl);
-                } else if ("nested".equals(protocol)) {
+                } else if (PROTOCOL_NESTED.equals(protocol)) {
                     // Spring Boot 3.x fat jar 中的嵌套 jar 协议
                     // 直接传入原始 URL，由 scanJar 的情形 A（nested: 分支）处理
                     scanJar(url, packagePath, result, cl);
@@ -141,9 +166,13 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
 
     private void scanDirectory(java.io.File dir, String packageName,
                                Set<EagerKeyMeta> result, ClassLoader cl) {
-        if (!dir.exists() || !dir.isDirectory()) return;
+        if (!dir.exists() || !dir.isDirectory()) {
+            return;
+        }
         java.io.File[] files = dir.listFiles();
-        if (files == null) return;
+        if (files == null) {
+            return;
+        }
         for (java.io.File file : files) {
             if (file.isDirectory()) {
                 scanDirectory(file, packageName + "." + file.getName(), result, cl);
@@ -161,20 +190,23 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             String urlStr = url.toString();
             // ── 情形 A：jar:nested:/outer.jar/!inner.jar!/pkg  (Spring Boot 3 fat jar 嵌套子模块)
             // 需要：打开 outer.jar，读取 inner.jar entry 的字节流，再用 JarInputStream 遍历
-            if (urlStr.contains("nested:")) {
+            if (urlStr.contains(PROTOCOL_NESTED_COLON)) {
                 // urlStr 格式: jar:nested:/path/outer.jar/!BOOT-INF/lib/inner.jar!/com/foo
                 //          或: jar:nested:/path/outer.jar/!BOOT-INF/classes/!/com/foo
                 // 去掉 "jar:" 前缀，得到 nested:/path/outer.jar/!...
                 String nestedPart = urlStr.startsWith("jar:") ? urlStr.substring(4) : urlStr;
                 // 去掉 "nested:" 前缀，得到 /path/outer.jar/!BOOT-INF/lib/inner.jar!/com/foo
-                String withoutScheme = nestedPart.substring("nested:".length());
+                String withoutScheme = nestedPart.substring(PROTOCOL_NESTED_COLON.length());
 
                 // 第一个 /! 之前是 outer jar 路径
                 int firstSep = withoutScheme.indexOf("/!");
-                if (firstSep < 0) return;
+                if (firstSep < 0) {
+                    return;
+                }
                 String outerJarPath = withoutScheme.substring(0, firstSep);
                 // 第一个 /! 之后是 "BOOT-INF/lib/inner.jar!/com/foo" 或 "BOOT-INF/classes/!/com/foo"
-                String rest = withoutScheme.substring(firstSep + 2); // 跳过 "/!"
+                // 跳过 "/!"
+                String rest = withoutScheme.substring(firstSep + 2);
 
                 try (java.util.jar.JarFile outerJar = new java.util.jar.JarFile(outerJarPath)) {
                     // 判断是 BOOT-INF/classes 目录还是嵌套 jar
@@ -196,7 +228,8 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                         }
                     } else {
                         // 有 !/ 分隔符，innerJarEntry 是嵌套 jar 的路径
-                        String innerJarEntry = rest.substring(0, innerSep); // BOOT-INF/lib/inner.jar
+                        // BOOT-INF/lib/inner.jar
+                        String innerJarEntry = rest.substring(0, innerSep);
                         java.util.jar.JarEntry innerEntry = outerJar.getJarEntry(innerJarEntry);
                         if (innerEntry != null) {
                             try (java.io.InputStream is = outerJar.getInputStream(innerEntry);
@@ -325,10 +358,16 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 }
 
                 if (meta.encrypted) {
-                    if (value == null) value = localSecure.get(meta.key);
+                    if (value == null) {
+                        value = localSecure.get(meta.key);
+                    }
                 } else {
-                    if (value == null) value = localSecure.get(meta.key);
-                    if (value == null) value = localPlain.get(meta.key);
+                    if (value == null) {
+                        value = localSecure.get(meta.key);
+                    }
+                    if (value == null) {
+                        value = localPlain.get(meta.key);
+                    }
                 }
 
                 if (value == null) {
@@ -435,14 +474,14 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                     Arrays.fill(pwdBytes, (byte) 0);
                 }
                 String authResp = readLine();
-                if (authResp == null || !authResp.startsWith("+")) {
+                if (authResp == null || !authResp.startsWith(RESP_OK_PREFIX)) {
                     throw new Exception("Redis AUTH 失败: " + authResp);
                 }
             }
             if (db != 0) {
                 sendCommand("SELECT", String.valueOf(db));
                 String selResp = readLine();
-                if (selResp == null || !selResp.startsWith("+")) {
+                if (selResp == null || !selResp.startsWith(RESP_OK_PREFIX)) {
                     throw new Exception("Redis SELECT " + db + " 失败: " + selResp);
                 }
             }
@@ -451,12 +490,12 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         /** 发送 RESP 数组命令（字符串参数版，用于 SELECT / GET 等非敏感命令） */
         private void sendCommand(String... args) throws Exception {
             java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
-            buf.write(("*" + args.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            buf.write((STAR + args.length + CRLF).getBytes(StandardCharsets.UTF_8));
             for (String arg : args) {
                 byte[] argBytes = arg.getBytes(StandardCharsets.UTF_8);
-                buf.write(("$" + argBytes.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+                buf.write((RESP_BULK_PREFIX + argBytes.length + CRLF).getBytes(StandardCharsets.UTF_8));
                 buf.write(argBytes);
-                buf.write("\r\n".getBytes(StandardCharsets.UTF_8));
+                buf.write(CRLF.getBytes(StandardCharsets.UTF_8));
             }
             out.write(buf.toByteArray());
             out.flush();
@@ -482,15 +521,15 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             // 直接逐段写入 out，不经过 ByteArrayOutputStream 中转，
             // 避免密码字节在中间缓冲区中残留无法清零。
             // *2\r\n
-            out.write(("*2\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write((STAR + "2" + CRLF).getBytes(StandardCharsets.UTF_8));
             // $<cmdLen>\r\n<cmd>\r\n
-            out.write(("$" + cmdBytes.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write((RESP_BULK_PREFIX + cmdBytes.length + CRLF).getBytes(StandardCharsets.UTF_8));
             out.write(cmdBytes);
-            out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            out.write(CRLF.getBytes(StandardCharsets.UTF_8));
             // $<argLen>\r\n<sensitiveArg>\r\n
-            out.write(("$" + sensitiveArg.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write((RESP_BULK_PREFIX + sensitiveArg.length + CRLF).getBytes(StandardCharsets.UTF_8));
             out.write(sensitiveArg);
-            out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            out.write(CRLF.getBytes(StandardCharsets.UTF_8));
             out.flush();
             // sensitiveArg 由调用方在 finally 块中清零，本方法不再持有其引用
         }
@@ -508,19 +547,19 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         private void sendCommandBytesAuth(byte[] userBytes, byte[] pwdBytes) throws Exception {
             byte[] cmdBytes = "AUTH".getBytes(StandardCharsets.UTF_8);
             // *3\r\n  (AUTH + username + password)
-            out.write(("*3\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write((STAR + "3" + CRLF).getBytes(StandardCharsets.UTF_8));
             // $<cmdLen>\r\n<cmd>\r\n
-            out.write(("$" + cmdBytes.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write((RESP_BULK_PREFIX + cmdBytes.length + CRLF).getBytes(StandardCharsets.UTF_8));
             out.write(cmdBytes);
-            out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            out.write(CRLF.getBytes(StandardCharsets.UTF_8));
             // $<userLen>\r\n<username>\r\n
-            out.write(("$" + userBytes.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write((RESP_BULK_PREFIX + userBytes.length + CRLF).getBytes(StandardCharsets.UTF_8));
             out.write(userBytes);
-            out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            out.write(CRLF.getBytes(StandardCharsets.UTF_8));
             // $<pwdLen>\r\n<password>\r\n
-            out.write(("$" + pwdBytes.length + "\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write((RESP_BULK_PREFIX + pwdBytes.length + CRLF).getBytes(StandardCharsets.UTF_8));
             out.write(pwdBytes);
-            out.write("\r\n".getBytes(StandardCharsets.UTF_8));
+            out.write(CRLF.getBytes(StandardCharsets.UTF_8));
             out.flush();
             // pwdBytes 由调用方在 finally 块中清零，本方法不再持有其引用
         }
@@ -531,7 +570,9 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             int prev = -1;
             while (true) {
                 int b = rawIn.read();
-                if (b < 0) throw new Exception("Redis 连接提前关闭");
+                if (b < 0) {
+                    throw new Exception("Redis 连接提前关闭");
+                }
                 if (prev == '\r' && b == '\n') {
                     // 去掉末尾的 \r
                     byte[] bytes = lineBuf.toByteArray();
@@ -548,7 +589,9 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             int read = 0;
             while (read < len) {
                 int r = rawIn.read(buf, read, len - read);
-                if (r < 0) throw new Exception("Redis 连接提前关闭，已读 " + read + "/" + len);
+                if (r < 0) {
+                    throw new Exception("Redis 连接提前关闭，已读 " + read + "/" + len);
+                }
                 read += r;
             }
             return buf;
@@ -558,10 +601,12 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         String get(String key) throws Exception {
             sendCommand("GET", key);
             String line = readLine();
-            if (line == null) return null;
-            if (line.startsWith("-")) throw new Exception("Redis GET 错误: " + line);
-            if ("$-1".equals(line)) return null; // nil
-            if (line.startsWith("$")) {
+            if (line == null) {
+                return null;
+            }
+            if (line.startsWith(RESP_ERR_PREFIX)) { throw new Exception(RESP_GET_ERROR_PREFIX + line); }
+            if (RESP_NIL.equals(line)) { return null; }
+            if (line.startsWith(RESP_BULK_PREFIX)) {
                 int len = Integer.parseInt(line.substring(1));
                 byte[] data = readBytes(len);
                 // 消费末尾的 \r\n
@@ -583,7 +628,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
 
     @SuppressWarnings("unchecked")
     private Map<String, String> loadLocalYaml(String cacheDir, String fileName, String namespace) {
-        Map<String, String> result = new HashMap<>();
+        Map<String, String> result = new HashMap<>(16);
         Path filePath = Paths.get(cacheDir, fileName);
         if (!Files.exists(filePath)) {
             return result;
@@ -591,9 +636,13 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         try (InputStream is = Files.newInputStream(filePath)) {
             org.yaml.snakeyaml.Yaml yaml = new org.yaml.snakeyaml.Yaml();
             Map<String, Object> data = yaml.load(is);
-            if (data == null) return result;
+            if (data == null) {
+                return result;
+            }
             Object nsObj = data.get(namespace);
-            if (!(nsObj instanceof Map)) return result;
+            if (!(nsObj instanceof Map)) {
+                return result;
+            }
             Map<String, Object> nsMap = (Map<String, Object>) nsObj;
             for (Map.Entry<String, Object> entry : nsMap.entrySet()) {
                 if (entry.getValue() != null) {
@@ -621,14 +670,12 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
      */
     private static class RawCekDecryptor {
 
-        private static final String CEK_KEY_PREFIX = "cek:";
-
         private final RawRedisClient rawRedis;
         private final String namespace;
         private final int currentVersion;
 
         /** CEK 内存缓存，key = 版本号，value = 明文 CEK 字节（使用后清零） */
-        private final java.util.Map<Integer, byte[]> cekCache = new java.util.HashMap<>();
+        private final java.util.Map<Integer, byte[]> cekCache = new java.util.HashMap<>(4);
 
         RawCekDecryptor(RawRedisClient rawRedis, String namespace, int currentVersion) {
             this.rawRedis = rawRedis;
@@ -645,11 +692,13 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
          */
         String decrypt(String cipherText) throws Exception {
             // 优先尝试当前版本
-            for (int v = currentVersion; v >= Math.max(1, currentVersion - 2); v--) {
+            for (int v = currentVersion; v >= Math.max(1, currentVersion - CEK_MAX_FALLBACK_VERSIONS); v--) {
                 byte[] cek = null;
                 try {
                     cek = getCek(v);
-                    if (cek == null) continue;
+                    if (cek == null) {
+                        continue;
+                    }
                     String plain = AesSecureTool.decrypt(cipherText, cek);
                     if (v < currentVersion) {
                         log.info("EagerValue 使用旧版本 CEK({}) 解密成功，建议更新密文至当前版本 CEK({})",
@@ -664,7 +713,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 }
             }
             throw new IllegalStateException(
-                    "所有版本 CEK（当前版本=" + currentVersion + "，最多回退 2 个版本）均无法解密该配置，" +
+                    "所有版本 CEK（当前版本=" + currentVersion + "，最多回退 " + CEK_MAX_FALLBACK_VERSIONS + " 个版本）均无法解密该配置，" +
                     "请检查密文是否损坏或 CEK 是否已轮换");
         }
 
@@ -697,8 +746,12 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 log.debug("EagerValue：CEK 版本 {} 加载成功", version);
                 return toCache;
             } finally {
-                if (rootKey != null) java.util.Arrays.fill(rootKey, (byte) 0);
-                if (cekBytes != null) java.util.Arrays.fill(cekBytes, (byte) 0);
+                if (rootKey != null) {
+                    java.util.Arrays.fill(rootKey, (byte) 0);
+                }
+                if (cekBytes != null) {
+                    java.util.Arrays.fill(cekBytes, (byte) 0);
+                }
             }
         }
 
@@ -707,7 +760,9 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
          */
         void wipe() {
             for (byte[] cek : cekCache.values()) {
-                if (cek != null) java.util.Arrays.fill(cek, (byte) 0);
+                if (cek != null) {
+                    java.util.Arrays.fill(cek, (byte) 0);
+                }
             }
             cekCache.clear();
         }
@@ -734,8 +789,12 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
          */
         @Override
         public boolean equals(Object o) {
-            if (this == o) return true;
-            if (!(o instanceof EagerKeyMeta)) return false;
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof EagerKeyMeta)) {
+                return false;
+            }
             EagerKeyMeta other = (EagerKeyMeta) o;
             return key.equals(other.key) && encrypted == other.encrypted;
         }
@@ -870,7 +929,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 // 轻量手写解析，避免在 EnvironmentPostProcessor 阶段引入 Jackson 依赖
                 // JSON 数组：[{...},{...}]
                 String trimmed = json.trim();
-                if (!trimmed.startsWith("[")) {
+                if (!trimmed.startsWith(JSON_ARRAY_START)) {
                     log.warn("EagerValue：准入记录格式非 JSON 数组，namespace={}", namespace);
                     return -1;
                 }
@@ -879,7 +938,9 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 String[] entries = splitJsonArray(trimmed);
                 for (String entry : entries) {
                     String entryEnv = extractJsonString(entry, "env");
-                    if (!env.equalsIgnoreCase(entryEnv)) continue;
+                    if (!env.equalsIgnoreCase(entryEnv)) {
+                        continue;
+                    }
 
                     String status = extractJsonString(entry, "status");
                     if ("disabled".equalsIgnoreCase(status)) {
@@ -916,7 +977,9 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             for (int i = 0; i < json.length(); i++) {
                 char c = json.charAt(i);
                 if (c == '{') {
-                    if (depth == 0) start = i;
+                    if (depth == 0) {
+                        start = i;
+                    }
                     depth++;
                 } else if (c == '}') {
                     depth--;
@@ -935,13 +998,21 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         private static String extractJsonString(String json, String field) {
             String pattern = "\"" + field + "\"";
             int idx = json.indexOf(pattern);
-            if (idx < 0) return null;
+            if (idx < 0) {
+                return null;
+            }
             int colon = json.indexOf(':', idx + pattern.length());
-            if (colon < 0) return null;
+            if (colon < 0) {
+                return null;
+            }
             int quote1 = json.indexOf('"', colon + 1);
-            if (quote1 < 0) return null;
+            if (quote1 < 0) {
+                return null;
+            }
             int quote2 = json.indexOf('"', quote1 + 1);
-            if (quote2 < 0) return null;
+            if (quote2 < 0) {
+                return null;
+            }
             return json.substring(quote1 + 1, quote2);
         }
 
@@ -951,16 +1022,28 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         private static String extractJsonNumber(String json, String field) {
             String pattern = "\"" + field + "\"";
             int idx = json.indexOf(pattern);
-            if (idx < 0) return null;
+            if (idx < 0) {
+                return null;
+            }
             int colon = json.indexOf(':', idx + pattern.length());
-            if (colon < 0) return null;
+            if (colon < 0) {
+                return null;
+            }
             // 跳过空白
             int start = colon + 1;
-            while (start < json.length() && Character.isWhitespace(json.charAt(start))) start++;
-            if (start >= json.length()) return null;
+            while (start < json.length() && Character.isWhitespace(json.charAt(start))) {
+                start++;
+            }
+            if (start >= json.length()) {
+                return null;
+            }
             int end = start;
-            while (end < json.length() && (Character.isDigit(json.charAt(end)) || json.charAt(end) == '-')) end++;
-            if (end == start) return null;
+            while (end < json.length() && (Character.isDigit(json.charAt(end)) || json.charAt(end) == CHAR_MINUS)) {
+                end++;
+            }
+            if (end == start) {
+                return null;
+            }
             return json.substring(start, end);
         }
     }

@@ -24,6 +24,8 @@ import java.lang.annotation.Target;
  * 业务代码直接使用明文，审计日志中不记录任何值（防止泄露）。
  * <p>
  * 注意：字段须声明为 volatile，保证动态刷新时的内存可见性。
+ *
+ * @author sanyecao
  */
 @Target(ElementType.FIELD)
 @Retention(RetentionPolicy.RUNTIME)

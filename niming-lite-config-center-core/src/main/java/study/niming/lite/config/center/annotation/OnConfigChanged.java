@@ -10,6 +10,8 @@ import java.lang.annotation.Target;
  * <p>
  * 当 {@link #keys()} 中任意一个配置 Key 发生变更时（Redis Keyspace 通知或定时同步），
  * 配置中心会在完成字段注入后自动调用该方法，适合用于重建依赖配置的客户端对象。
+ *
+ * @author sanyecao
  */
 @Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)

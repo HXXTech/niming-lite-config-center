@@ -42,6 +42,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 如需在管理后台可见，请为客户端账号授予 DB0 的写权限，或联系管理员手动维护注册记录。
  * 也可通过 {@code niming.lite.config.center.registry.enabled=false} 主动关闭注册功能，
  * 消除启动时的权限错误日志。
+ *
+ * @author sanyecao
  */
 public class AppRegistryService {
 

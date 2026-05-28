@@ -45,6 +45,8 @@ import java.util.stream.Collectors;
  * <p>
  * 初始化时机：监听 {@link ContextRefreshedEvent}，确保在所有 Bean 完全初始化后
  * 再执行全量注入和校验，避免 {@code @PostConstruct} 过早触发导致依赖未就绪的问题。
+ *
+ * @author sanyecao
  */
 @Configuration
 @EnableConfigurationProperties(ConfigCenterProperties.class)
@@ -53,6 +55,11 @@ public class ConfigCenterAutoConfiguration
         implements ApplicationListener<ContextRefreshedEvent>, DisposableBean {
 
     private static final Logger log = LoggerFactory.getLogger(ConfigCenterAutoConfiguration.class);
+
+    private static final String REDIS_MODE_SENTINEL = "sentinel";
+    private static final String STATUS_DISABLED = "disabled";
+    private static final String COMMA = ",";
+    private static final String NULL_STRING = "null";
 
     /**
      * 防止 ContextRefreshedEvent 在父子容器场景下被触发多次。
@@ -104,7 +111,7 @@ public class ConfigCenterAutoConfiguration
 
         LettuceConnectionFactory factory;
         try {
-            if ("sentinel".equalsIgnoreCase(properties.getRedisMode())) {
+            if (REDIS_MODE_SENTINEL.equalsIgnoreCase(properties.getRedisMode())) {
                 factory = new LettuceConnectionFactory(
                         buildSentinelConfig(properties.getRedisSentinelMaster(),
                                 properties.getRedisSentinelNodes(), businessDb, username, password),
@@ -197,7 +204,7 @@ public class ConfigCenterAutoConfiguration
 
             // 校验状态
             String status = String.valueOf(matched.getOrDefault("status", "active"));
-            if ("disabled".equalsIgnoreCase(status)) {
+            if (STATUS_DISABLED.equalsIgnoreCase(status)) {
                 throw new IllegalStateException(
                         "配置中心初始化失败：应用 '" + namespace + "' 在环境 '" + env + "' 的准入已被禁用。"
                         + "请联系管理员启用后再启动。");
@@ -263,7 +270,7 @@ public class ConfigCenterAutoConfiguration
                 .build();
 
         LettuceConnectionFactory factory;
-        if ("sentinel".equalsIgnoreCase(properties.getRedisMode())) {
+        if (REDIS_MODE_SENTINEL.equalsIgnoreCase(properties.getRedisMode())) {
             factory = new LettuceConnectionFactory(
                     buildSentinelConfig(properties.getRedisSentinelMaster(),
                             properties.getRedisSentinelNodes(), ConfigCenterProperties.SYSTEM_DB, username, password),
@@ -307,11 +314,15 @@ public class ConfigCenterAutoConfiguration
         if (password != null && !password.isEmpty()) {
             config.setPassword(password);
         }
-        for (String node : sentinelNodes.split(",")) {
+        for (String node : sentinelNodes.split(COMMA)) {
             String trimmed = node.trim();
-            if (trimmed.isEmpty()) continue;
+            if (trimmed.isEmpty()) {
+                continue;
+            }
             int colonIdx = trimmed.lastIndexOf(':');
-            if (colonIdx < 0) throw new IllegalArgumentException("Sentinel 节点格式错误（应为 host:port）: " + trimmed);
+            if (colonIdx < 0) {
+                throw new IllegalArgumentException("Sentinel 节点格式错误（应为 host:port）: " + trimmed);
+            }
             String host = trimmed.substring(0, colonIdx);
             int port = Integer.parseInt(trimmed.substring(colonIdx + 1));
             config.sentinel(host, port);
@@ -593,7 +604,7 @@ public class ConfigCenterAutoConfiguration
                     "配置中心初始化失败：niming.lite.config.center.namespace 未配置。"
                     + "请在 application.yml 中设置 niming.lite.config.center.namespace 或 spring.application.name。");
         }
-        if ("null".equalsIgnoreCase(namespace.trim())) {
+        if (NULL_STRING.equalsIgnoreCase(namespace.trim())) {
             throw new IllegalStateException(
                     "配置中心初始化失败：niming.lite.config.center.namespace 值为字符串 'null'，"
                     + "请检查 spring.application.name 是否正确配置。");

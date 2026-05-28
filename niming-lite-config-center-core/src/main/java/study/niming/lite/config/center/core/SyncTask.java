@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>
  * 作为 Keyspace Notification 的兜底机制，定期全量同步所有配置。
  * 同步间隔通过 {@code niming.lite.config.center.sync-interval-seconds} 配置，默认 30s。
+ *
+ * @author sanyecao
  */
 public class SyncTask {
 
