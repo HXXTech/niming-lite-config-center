@@ -75,8 +75,12 @@ public class ConfigEncryptTool {
             System.out.println(cipherText);
 
         } finally {
-            if (cek != null) Arrays.fill(cek, (byte) 0);
-            if (rootKey != null) Arrays.fill(rootKey, (byte) 0);
+            if (cek != null) {
+                Arrays.fill(cek, (byte) 0);
+            }
+            if (rootKey != null) {
+                Arrays.fill(rootKey, (byte) 0);
+            }
         }
     }
 
