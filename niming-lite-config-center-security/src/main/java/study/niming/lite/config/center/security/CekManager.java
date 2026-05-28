@@ -27,6 +27,8 @@ import java.util.concurrent.locks.ReentrantLock;
  *       {@code keyDir}（目录，按 {@code {dir}/{namespace}.key} 查找），
  *       不同 namespace 的 CekManager 使用各自独立的 root.key 加解密 CEK。</li>
  * </ul>
+ *
+ * @author sanyecao
  */
 public class CekManager {
 
@@ -35,8 +37,12 @@ public class CekManager {
     private static final String CEK_KEY_PREFIX = "cek:";
     private static final int CEK_LENGTH = 32;
 
+    /** 最大回退版本数，轮换时最多兼容前2个版本 */
+    private static final int MAX_FALLBACK_VERSIONS = 2;
+
     /** 根密钥短时缓存有效期（ms），到期后重新从文件加载 */
-    private static final long ROOT_KEY_CACHE_TTL_MS = 5 * 60 * 1000L; // 5 分钟
+    private static final long ROOT_KEY_CACHE_TTL_MS = 5 * 60 * 1000L;
+    // 5 分钟
 
     private final CekStore cekStore;
     private final String namespace;
@@ -138,8 +144,12 @@ public class CekManager {
         } finally {
             // loadRootKey() 返回的是缓存副本，调用方（此处）负责清零，
             // 防止 decrypt/decode 抛出异常时根密钥副本残留在堆内存中
-            if (rootKey != null) Arrays.fill(rootKey, (byte) 0);
-            if (cekBytes != null) Arrays.fill(cekBytes, (byte) 0);
+            if (rootKey != null) {
+                Arrays.fill(rootKey, (byte) 0);
+            }
+            if (cekBytes != null) {
+                Arrays.fill(cekBytes, (byte) 0);
+            }
         }
     }
 
@@ -160,11 +170,13 @@ public class CekManager {
         } catch (Exception e) {
             log.debug("当前版本 CEK({}) 解密失败，尝试旧版本", currentVersion);
         } finally {
-            if (cek != null) Arrays.fill(cek, (byte) 0);
+            if (cek != null) {
+                Arrays.fill(cek, (byte) 0);
+            }
         }
 
         // 尝试旧版本（过渡期兼容，最多回退 2 个版本）
-        for (int v = currentVersion - 1; v >= Math.max(1, currentVersion - 2); v--) {
+        for (int v = currentVersion - 1; v >= Math.max(1, currentVersion - MAX_FALLBACK_VERSIONS); v--) {
             byte[] oldCek = null;
             try {
                 oldCek = getCek(v);
@@ -176,7 +188,9 @@ public class CekManager {
             } catch (Exception ex) {
                 log.debug("旧版本 CEK({}) 解密失败", v);
             } finally {
-                if (oldCek != null) Arrays.fill(oldCek, (byte) 0);
+                if (oldCek != null) {
+                Arrays.fill(oldCek, (byte) 0);
+            }
             }
         }
 
@@ -237,7 +251,9 @@ public class CekManager {
         } finally {
             Arrays.fill(newCek, (byte) 0);
             // loadRootKey() 返回的是缓存副本，调用方（此处）负责清零
-            if (rootKey != null) Arrays.fill(rootKey, (byte) 0);
+            if (rootKey != null) {
+                Arrays.fill(rootKey, (byte) 0);
+            }
         }
     }
 

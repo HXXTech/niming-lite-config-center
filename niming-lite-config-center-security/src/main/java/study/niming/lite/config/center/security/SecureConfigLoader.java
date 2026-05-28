@@ -8,6 +8,8 @@ import org.slf4j.LoggerFactory;
  * <p>
  * 负责从配置源读取密文，通过 {@link CekManager} 解密后返回明文。
  * 对 {@link study.niming.lite.config.center.core.ConfigInjector} 屏蔽加解密细节。
+ *
+ * @author sanyecao
  */
 public class SecureConfigLoader {
 
@@ -59,7 +61,9 @@ public class SecureConfigLoader {
             cek = cekManager.getCurrentCek();
             return AesSecureTool.encrypt(plainText, cek);
         } finally {
-            if (cek != null) java.util.Arrays.fill(cek, (byte) 0);
+            if (cek != null) {
+                java.util.Arrays.fill(cek, (byte) 0);
+            }
         }
     }
 

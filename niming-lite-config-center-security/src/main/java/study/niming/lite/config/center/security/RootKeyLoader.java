@@ -30,6 +30,8 @@ import java.util.Set;
  *   <li>调用方使用完毕后必须在 finally 块中调用 {@link #wipe(byte[])} 清零</li>
  *   <li>任何异常日志不得包含密钥内容</li>
  * </ul>
+ *
+ * @author sanyecao
  */
 public class RootKeyLoader {
 

@@ -17,6 +17,8 @@ import java.util.Base64;
  *   <li>{@code Base64(IV)} —— 16 字节随机 IV 的 Base64 编码</li>
  *   <li>{@code Base64(CipherText)} —— AES 加密后密文的 Base64 编码</li>
  * </ul>
+ *
+ * @author sanyecao
  */
 public class AesSecureTool {
 
@@ -24,6 +26,8 @@ public class AesSecureTool {
     private static final String TRANSFORMATION = "AES/CBC/PKCS5Padding";
     private static final int IV_LENGTH = 16;
     private static final String CIPHER_VERSION = "v1";
+    private static final int AES_KEY_LENGTH = 32;
+    private static final int CIPHER_TEXT_PARTS = 3;
     /**
      * 密文各段之间的分隔符。
      * <p>
@@ -66,7 +70,9 @@ public class AesSecureTool {
             throw new AesException("加密失败", e);
         } finally {
             Arrays.fill(iv, (byte) 0);
-            if (cipherBytes != null) Arrays.fill(cipherBytes, (byte) 0);
+            if (cipherBytes != null) {
+                Arrays.fill(cipherBytes, (byte) 0);
+            }
         }
     }
 
@@ -83,8 +89,8 @@ public class AesSecureTool {
         }
         validateKey(keyBytes);
 
-        String[] parts = cipherText.split(SEPARATOR, 3);
-        if (parts.length != 3) {
+        String[] parts = cipherText.split(SEPARATOR, CIPHER_TEXT_PARTS);
+        if (parts.length != CIPHER_TEXT_PARTS) {
             throw new AesException("密文格式不合法，期望格式: v1:{IV}:{CipherText}，实际: [已脱敏]");
         }
         if (!CIPHER_VERSION.equals(parts[0])) {
@@ -109,9 +115,15 @@ public class AesSecureTool {
         } catch (Exception e) {
             throw new AesException("解密失败，请检查密钥是否正确", e);
         } finally {
-            if (iv != null) Arrays.fill(iv, (byte) 0);
-            if (cipherBytes != null) Arrays.fill(cipherBytes, (byte) 0);
-            if (plainBytes != null) Arrays.fill(plainBytes, (byte) 0);
+            if (iv != null) {
+                Arrays.fill(iv, (byte) 0);
+            }
+            if (cipherBytes != null) {
+                Arrays.fill(cipherBytes, (byte) 0);
+            }
+            if (plainBytes != null) {
+                Arrays.fill(plainBytes, (byte) 0);
+            }
         }
     }
 
@@ -119,9 +131,11 @@ public class AesSecureTool {
      * 判断字符串是否为本组件生成的密文格式（{@code v1:...}）。
      */
     public static boolean isCipherText(String value) {
-        if (value == null || value.isEmpty()) return false;
-        String[] parts = value.split(SEPARATOR, 3);
-        return parts.length == 3 && CIPHER_VERSION.equals(parts[0]);
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        String[] parts = value.split(SEPARATOR, CIPHER_TEXT_PARTS);
+        return parts.length == CIPHER_TEXT_PARTS && CIPHER_VERSION.equals(parts[0]);
     }
 
     private static byte[] generateIv() {
@@ -131,7 +145,7 @@ public class AesSecureTool {
     }
 
     private static void validateKey(byte[] keyBytes) {
-        if (keyBytes == null || keyBytes.length != 32) {
+        if (keyBytes == null || keyBytes.length != AES_KEY_LENGTH) {
             throw new IllegalArgumentException("AES-256 密钥长度必须为 32 字节");
         }
     }

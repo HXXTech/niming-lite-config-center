@@ -7,6 +7,8 @@ package study.niming.lite.config.center.security;
  * <p>
  * 默认实现由 {@code config-center-core} 模块提供（基于 Spring Data Redis）；
  * 业务方也可自行实现，例如接入 KMS、数据库等存储后端。
+ *
+ * @author sanyecao
  */
 public interface CekStore {
 
