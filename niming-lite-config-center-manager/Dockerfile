@@ -5,7 +5,7 @@ RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories
     echo "Asia/Shanghai" > /etc/timezone
 WORKDIR /app
 
-COPY target/*.jar app.jar
+COPY niming-lite-config-center-manager/target/*.jar app.jar
 
 EXPOSE 8081
 
