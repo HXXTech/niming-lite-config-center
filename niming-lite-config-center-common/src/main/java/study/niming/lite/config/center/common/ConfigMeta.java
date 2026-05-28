@@ -21,12 +21,17 @@ import java.io.IOException;
  *   "updatedBy": "admin"
  * }
  * </pre>
+ *
+ * @author sanyecao
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class ConfigMeta {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** JSON 对象起始字符 */
+    private static final String JSON_OBJECT_PREFIX = "{";
 
     /** 配置值（明文或密文） */
     private String value;
@@ -85,9 +90,15 @@ public class ConfigMeta {
      * @throws RuntimeException JSON 解析失败时抛出
      */
     public static ConfigMeta parse(String json) {
-        if (json == null) return null;
-        if (json.trim().isEmpty()) return new ConfigMeta("");
-        if (!json.trim().startsWith("{")) return new ConfigMeta(json);
+        if (json == null) {
+            return null;
+        }
+        if (json.trim().isEmpty()) {
+            return new ConfigMeta("");
+        }
+        if (!json.trim().startsWith(JSON_OBJECT_PREFIX)) {
+            return new ConfigMeta(json);
+        }
         try {
             return MAPPER.readValue(json, ConfigMeta.class);
         } catch (IOException e) {
@@ -102,7 +113,9 @@ public class ConfigMeta {
      * 加密配置（{@code encrypted=true}）跳过校验，直接返回 {@code true}。
      */
     public boolean isValueValid() {
-        if (encrypted || type == null) return true;
+        if (encrypted || type == null) {
+            return true;
+        }
         return type.isValid(value);
     }
 
