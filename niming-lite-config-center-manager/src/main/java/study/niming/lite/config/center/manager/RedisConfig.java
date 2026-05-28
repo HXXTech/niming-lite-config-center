@@ -26,6 +26,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  *   <li>{@code standalone}（默认）：单机或主从模式，使用 host + port 直连。</li>
  *   <li>{@code sentinel}：哨兵模式，通过 sentinel 节点自动发现主节点。</li>
  * </ul>
+ *
+ * @author sanyecao
  */
 @Configuration
 public class RedisConfig {
@@ -59,7 +61,9 @@ public class RedisConfig {
         java.util.LinkedHashSet<Integer> merged = new java.util.LinkedHashSet<>(properties.getScanDbs());
         if (properties.getEnvDbMapping() != null) {
             properties.getEnvDbMapping().values().forEach(dbs -> {
-                if (dbs != null) merged.addAll(dbs);
+                if (dbs != null) {
+                    merged.addAll(dbs);
+                }
             });
         }
         java.util.List<Integer> finalScanDbs = new java.util.ArrayList<>(merged);

@@ -20,6 +20,8 @@ import java.util.function.BiConsumer;
  * <pre>
  *   multiDbManager.scanEachDb("namespace:*", (db, key) -> { ... });
  * </pre>
+ *
+ * @author sanyecao
  */
 public class MultiDbRedisManager {
 
@@ -128,7 +130,9 @@ public class MultiDbRedisManager {
      * @param entries key → value 映射，不能为空
      */
     public void pipelinedSetToDb(int db, java.util.Map<String, String> entries) {
-        if (entries == null || entries.isEmpty()) return;
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
         redisTemplate.execute((org.springframework.data.redis.core.RedisCallback<Void>) connection -> {
             connection.select(db);
             connection.openPipeline();

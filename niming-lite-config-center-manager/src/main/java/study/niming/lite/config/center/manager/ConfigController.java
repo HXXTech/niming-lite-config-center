@@ -23,6 +23,8 @@ import java.util.stream.Collectors;
  * 运维人员无需在启动时指定 DB，可直接查看所有 DB 中的配置。
  * <p>
  * 写操作（新增/编辑/删除/加密）需要指定目标 DB，通过请求体或路径参数中的 {@code db} 字段传入。
+ *
+ * @author sanyecao
  */
 @RestController
 @RequestMapping("/api")
@@ -66,14 +68,18 @@ public class ConfigController {
 
         if (namespace != null) {
             namespace = namespace.trim();
-            if (namespace.isEmpty()) return error("namespace 不能为空");
+            if (namespace.isEmpty()) {
+                return error("namespace 不能为空");
+            }
             String old = properties.getNamespace();
             properties.setNamespace(namespace);
             log.info("namespace 已切换: {} -> {}", old, namespace);
         }
         if (env != null) {
             env = env.trim();
-            if (env.isEmpty()) return error("env 不能为空");
+            if (env.isEmpty()) {
+                return error("env 不能为空");
+            }
             String old = properties.getEnv();
             properties.setEnv(env);
             log.info("env 已切换: {} -> {}", old, env);
@@ -113,7 +119,9 @@ public class ConfigController {
             List<Map<String, Object>> configs = new ArrayList<>();
 
             multiDbManager.scanEachDb(prefix + "*", (scanDb, fullKey) -> {
-                if (scanDb != db) return;
+                if (scanDb != db) {
+                    return;
+                }
                 // 跳过非 String 类型
                 String keyType = multiDbManager.typeOfKey(scanDb, fullKey);
                 if (!"string".equals(keyType)) {
@@ -160,7 +168,9 @@ public class ConfigController {
                                                           @PathVariable String key) {
         try {
             String rawJson = multiDbManager.getFromDb(db, key);
-            if (rawJson == null) return ResponseEntity.notFound().build();
+            if (rawJson == null) {
+                return ResponseEntity.notFound().build();
+            }
             ConfigMeta meta = ConfigMeta.parse(rawJson);
             return ok(buildConfigView(db, key, meta));
         } catch (Exception e) {
@@ -189,7 +199,9 @@ public class ConfigController {
     public ResponseEntity<Map<String, Object>> setConfig(@RequestBody Map<String, Object> body) {
         try {
             int db = parseDb(body.get("db"));
-            if (db == 0) return error("DB0 为系统保留库，不允许写入业务配置");
+            if (db == 0) {
+                return error("DB0 为系统保留库，不允许写入业务配置");
+            }
             String key = resolveFullConfigKey(body);
             String value = parseRequiredString(body, "value");
 
@@ -222,7 +234,9 @@ public class ConfigController {
                     cek = targetCekManager.getCurrentCek();
                     storedValue = AesSecureTool.encrypt(value, cek);
                 } finally {
-                    if (cek != null) Arrays.fill(cek, (byte) 0);
+                    if (cek != null) {
+                        Arrays.fill(cek, (byte) 0);
+                    }
                 }
             }
 
@@ -246,7 +260,9 @@ public class ConfigController {
     public ResponseEntity<Map<String, Object>> deleteConfig(@RequestBody Map<String, Object> body) {
         try {
             int db = parseDb(body.get("db"));
-            if (db == 0) return error("DB0 为系统保留库，不允许删除业务配置");
+            if (db == 0) {
+                return error("DB0 为系统保留库，不允许删除业务配置");
+            }
             String key = parseRequiredString(body, "key");
             boolean deleted = multiDbManager.deleteFromDb(db, key);
             if (deleted) {
@@ -292,10 +308,14 @@ public class ConfigController {
             }
 
             Object keysObj = body.get("keys");
-            if (!(keysObj instanceof java.util.List)) return error("keys 必须为数组");
+            if (!(keysObj instanceof java.util.List)) {
+                return error("keys 必须为数组");
+            }
             @SuppressWarnings("unchecked")
             java.util.List<String> keys = (java.util.List<String>) keysObj;
-            if (keys.isEmpty()) return error("keys 不能为空");
+            if (keys.isEmpty()) {
+                return error("keys 不能为空");
+            }
 
             String targetPrefix = properties.buildKeyPrefix(targetNamespace, targetEnv);
 
@@ -321,7 +341,11 @@ public class ConfigController {
                     // 若源 key 不含冒号分隔的前缀，则直接用源 key 的最后一段
                     String shortKey = srcKey;
                     int colonCount = 0;
-                    for (char c : srcKey.toCharArray()) if (c == ':') colonCount++;
+                    for (char c : srcKey.toCharArray()) {
+                        if (c == ':') {
+                            colonCount++;
+                        }
+                    }
                     if (colonCount >= 2) {
                         // 去掉前两段（namespace:env:）
                         int first  = srcKey.indexOf(':');
@@ -404,10 +428,14 @@ public class ConfigController {
             String namespace = body.containsKey("namespace")
                     ? String.valueOf(body.get("namespace")).trim()
                     : properties.getNamespace();
-            if (namespace.isEmpty()) return error("namespace 不能为空");
+            if (namespace.isEmpty()) {
+                return error("namespace 不能为空");
+            }
             String env = body.containsKey("env") ? String.valueOf(body.get("env")).trim() : null;
             String plainText = body.containsKey("plainText") ? String.valueOf(body.get("plainText")) : null;
-            if (plainText == null || plainText.isEmpty()) return error("plainText 不能为空");
+            if (plainText == null || plainText.isEmpty()) {
+                return error("plainText 不能为空");
+            }
             // db 可选：不传时自动从准入记录读取 assignedDb（按 namespace+env 精确匹配）
             Integer dbParam = body.containsKey("db") ? parseDb(body.get("db")) : null;
             int db = resolveTargetDb(dbParam, namespace, env);
@@ -424,7 +452,9 @@ public class ConfigController {
                 data.put("cekVersion", targetCekManager.getCurrentVersion());
                 return ok(data);
             } finally {
-                if (cek != null) Arrays.fill(cek, (byte) 0);
+                if (cek != null) {
+                    Arrays.fill(cek, (byte) 0);
+                }
             }
         } catch (Exception e) {
             return error("加密失败: " + e.getMessage());
@@ -444,11 +474,17 @@ public class ConfigController {
         try {
             String namespace = body.containsKey("namespace")
                     ? String.valueOf(body.get("namespace")).trim() : properties.getNamespace();
-            if (namespace.isEmpty()) return error("namespace 不能为空");
+            if (namespace.isEmpty()) {
+                return error("namespace 不能为空");
+            }
             String env        = body.containsKey("env") ? String.valueOf(body.get("env")).trim() : null;
             String cipherText = body.containsKey("cipherText") ? String.valueOf(body.get("cipherText")).trim() : null;
-            if (cipherText == null || cipherText.isEmpty()) return error("cipherText 不能为空");
-            if (!AesSecureTool.isCipherText(cipherText)) return error("输入内容不是有效密文格式");
+            if (cipherText == null || cipherText.isEmpty()) {
+                return error("cipherText 不能为空");
+            }
+            if (!AesSecureTool.isCipherText(cipherText)) {
+                return error("输入内容不是有效密文格式");
+            }
 
             int db = resolveTargetDb(null, namespace, env);
             CekManager targetCekManager = getCekManagerForNamespace(db, namespace, env);
@@ -478,11 +514,17 @@ public class ConfigController {
             int db = parseDb(body.get("db"));
             String key = parseRequiredString(body, "key");
             String rawJson = multiDbManager.getFromDb(db, key);
-            if (rawJson == null) return error("key 不存在");
+            if (rawJson == null) {
+                return error("key 不存在");
+            }
             ConfigMeta meta = ConfigMeta.parse(rawJson);
-            if (meta == null || !meta.isEncrypted()) return error("该配置不是密文，无需解密");
+            if (meta == null || !meta.isEncrypted()) {
+                return error("该配置不是密文，无需解密");
+            }
             String cipherText = meta.getValue();
-            if (!AesSecureTool.isCipherText(cipherText)) return error("该配置不是密文，无需解密");
+            if (!AesSecureTool.isCipherText(cipherText)) {
+                return error("该配置不是密文，无需解密");
+            }
             try {
                 // 从 key 中提取 namespace + env，按 db+namespace+env 选对应 CekManager
                 String ns  = parseNsFromKey(key);
@@ -513,7 +555,9 @@ public class ConfigController {
     public ResponseEntity<Map<String, Object>> encryptAndSave(@RequestBody Map<String, Object> body) {
         try {
             int db = parseDb(body.get("db"));
-            if (db == 0) return error("DB0 为系统保留库，不允许写入业务配置");
+            if (db == 0) {
+                return error("DB0 为系统保留库，不允许写入业务配置");
+            }
             String key = resolveFullConfigKey(body);
             String plainText = parseRequiredString(body, "plainText");
 
@@ -546,7 +590,9 @@ public class ConfigController {
                 log.info("加密配置已保存: DB={}, key={}, version={}", db, key, meta.getVersion());
                 return ok("加密配置已保存");
             } finally {
-                if (cek != null) Arrays.fill(cek, (byte) 0);
+                if (cek != null) {
+                    Arrays.fill(cek, (byte) 0);
+                }
             }
         } catch (Exception e) {
             return error("加密并保存失败: " + e.getMessage());
@@ -599,7 +645,9 @@ public class ConfigController {
         try {
             String targetNs = (body != null && body.containsKey("namespace"))
                     ? String.valueOf(body.get("namespace")).trim() : properties.getNamespace();
-            if (targetNs.isEmpty()) targetNs = properties.getNamespace();
+            if (targetNs.isEmpty()) {
+                targetNs = properties.getNamespace();
+            }
             String targetEnv = (body != null && body.containsKey("env"))
                     ? String.valueOf(body.get("env")).trim() : null;
             Integer dbParam = (body != null && body.containsKey("db")) ? parseDb(body.get("db")) : null;
@@ -638,7 +686,8 @@ public class ConfigController {
             int db = resolveTargetDb(dbParam, namespace, env);
 
             // ── 1. 用旧 CEK 解密所有加密配置（reEncrypt=true 时提前收集，避免新 CEK 写入后无法解密）──
-            Map<String, String> reEncryptedEntries = new LinkedHashMap<>(); // key → 新密文 JSON
+            // key → 新密文 JSON
+            Map<String, String> reEncryptedEntries = new LinkedHashMap<>();
             int reEncryptCount = 0;
             if (reEncrypt) {
                 CekManager oldCekManager = getCekManagerForNamespace(db, namespace, env);
@@ -646,16 +695,24 @@ public class ConfigController {
                 List<String> encryptedKeys = new ArrayList<>();
                 // 扫描该 namespace+env 前缀下的所有 key
                 multiDbManager.scanEachDb(prefix + "*", (scanDb, fullKey) -> {
-                    if (scanDb == db) encryptedKeys.add(fullKey);
+                    if (scanDb == db) {
+                        encryptedKeys.add(fullKey);
+                    }
                 });
                 for (String fullKey : encryptedKeys) {
                     // 跳过 CEK 自身的 key
-                    if (fullKey.contains(":cek:")) continue;
+                    if (fullKey.contains(":cek:")) {
+                        continue;
+                    }
                     String rawJson = multiDbManager.getFromDb(db, fullKey);
-                    if (rawJson == null) continue;
+                    if (rawJson == null) {
+                        continue;
+                    }
                     ConfigMeta meta;
                     try { meta = ConfigMeta.parse(rawJson); } catch (Exception ex) { continue; }
-                    if (meta == null || !meta.isEncrypted()) continue;
+                    if (meta == null || !meta.isEncrypted()) {
+                        continue;
+                    }
                     // 用旧 CEK 解密
                     byte[] oldCek = null;
                     try {
@@ -665,7 +722,9 @@ public class ConfigController {
                     } catch (Exception ex) {
                         log.warn("CEK 轮转：跳过无法解密的 key={}, error={}", fullKey, ex.getMessage());
                     } finally {
-                        if (oldCek != null) Arrays.fill(oldCek, (byte) 0);
+                        if (oldCek != null) {
+                            Arrays.fill(oldCek, (byte) 0);
+                        }
                     }
                 }
             }
@@ -689,7 +748,9 @@ public class ConfigController {
                         // 读取原始 meta，替换 value
                         String rawJson = multiDbManager.getFromDb(db, e.getKey());
                         ConfigMeta meta = rawJson != null ? ConfigMeta.parse(rawJson) : new ConfigMeta();
-                        if (meta == null) meta = new ConfigMeta();
+                        if (meta == null) {
+                            meta = new ConfigMeta();
+                        }
                         meta.setValue(newCipherText);
                         meta.setEncrypted(true);
                         meta.setUpdatedAt(System.currentTimeMillis());
@@ -699,7 +760,9 @@ public class ConfigController {
                         reEncryptCount++;
                     }
                 } finally {
-                    if (newCek != null) Arrays.fill(newCek, (byte) 0);
+                    if (newCek != null) {
+                        Arrays.fill(newCek, (byte) 0);
+                    }
                 }
                 // pipeline 批量写入所有重加密配置（新 CEK 已在 generateAndStoreCek 中写入）
                 if (!pipelineEntries.isEmpty()) {
@@ -772,8 +835,10 @@ public class ConfigController {
             // 预加载所有应用准入记录（DB0），用于查询 assignedDb
             // 新格式：每个 env 独立一条记录，key = "namespace:env", value = assignedDb
             // 同时保留 namespace 级别的映射（取第一条 active 记录），供两段格式 key 回退使用
-            Map<String, Integer> nsEnvAssignedDb = new HashMap<>(); // "namespace:env" -> assignedDb
-            Map<String, Integer> nsAssignedDb    = new HashMap<>(); // namespace -> assignedDb (首条)
+            // "namespace:env" -> assignedDb
+            // namespace -> assignedDb (首条)
+            Map<String, Integer> nsEnvAssignedDb = new HashMap<>(32);
+            Map<String, Integer> nsAssignedDb    = new HashMap<>(32);
             try {
                 appAdminService.listApps().forEach(m -> {
                     String ns  = String.valueOf(m.getOrDefault("namespace", ""));
@@ -781,8 +846,11 @@ public class ConfigController {
                     Object dbObj = m.get("assignedDb");
                     if (!ns.isEmpty() && dbObj != null) {
                         int db = Integer.parseInt(String.valueOf(dbObj));
-                        if (!env.isEmpty()) nsEnvAssignedDb.put(ns + ":" + env, db);
-                        nsAssignedDb.putIfAbsent(ns, db); // 只记录第一条
+                        if (!env.isEmpty()) {
+                            nsEnvAssignedDb.put(ns + ":" + env, db);
+                        }
+                        // 只记录第一条
+                        nsAssignedDb.putIfAbsent(ns, db);
                     }
                 });
             } catch (Exception ex) {
@@ -795,20 +863,29 @@ public class ConfigController {
             final long offlineThresholdMs = 90_000L;
             // 注册记录统一存在 DB0，只需扫描一次
             multiDbManager.scanEachDb("config-center:registry:*", (scanDb, fullKey) -> {
-                if (scanDb != 0) return; // 注册记录只在 DB0
+                // 注册记录只在 DB0
+                if (scanDb != 0) {
+                    return;
+                }
                 String rawJson = multiDbManager.getFromDb(scanDb, fullKey);
-                if (rawJson == null) return;
+                if (rawJson == null) {
+                    return;
+                }
                 try {
                     @SuppressWarnings("unchecked")
                     Map<String, Object> info = new com.fasterxml.jackson.databind.ObjectMapper()
                             .readValue(rawJson, Map.class);
                     String ns  = String.valueOf(info.getOrDefault("namespace", ""));
                     String env = String.valueOf(info.getOrDefault("env", ""));
-                    if (ns.isEmpty() || env.isEmpty()) return;
+                    if (ns.isEmpty() || env.isEmpty()) {
+                        return;
+                    }
 
                     // 从准入记录取 assignedDb：优先按 namespace:env 精确匹配，回退到 namespace 首条
                     Integer assignedDb = nsEnvAssignedDb.getOrDefault(ns + ":" + env, nsAssignedDb.get(ns));
-                    if (assignedDb == null || assignedDb == 0) return;
+                    if (assignedDb == null || assignedDb == 0) {
+                        return;
+                    }
 
                     // 判断该实例是否在线：online 字段为 true 且心跳未超时
                     Object hbObj = info.get("lastHeartbeat");
@@ -822,9 +899,13 @@ public class ConfigController {
                     NavEntry entry = entryMap.computeIfAbsent(mapKey,
                             k -> new NavEntry(assignedDb, ns, env));
                     entry.instanceCount++;
-                    if (hbLong > entry.lastHeartbeat) entry.lastHeartbeat = hbLong;
+                    if (hbLong > entry.lastHeartbeat) {
+                        entry.lastHeartbeat = hbLong;
+                    }
                     // 只要有一个实例在线，整个 entry 就标记为在线
-                    if (instanceOnline) entry.online = true;
+                    if (instanceOnline) {
+                        entry.online = true;
+                    }
 
                     // 收集实例信息（ip / instanceId / lastHeartbeat / online）
                     Map<String, Object> inst = new LinkedHashMap<>();
@@ -840,31 +921,46 @@ public class ConfigController {
 
             // ② SCAN 各业务 DB（跳过 DB0）自动发现 namespace: 前缀（离线应用补充）
             // key 格式固定为两段：namespace:shortKey
-            final Set<String> SYS_SEGMENTS = new HashSet<>(
+            final Set<String> sysSegments = new HashSet<>(
                     Arrays.asList("cek", "registry", "lock", "meta", "internal"));
             // 构建 assignedDb → namespace 的反查表（同一 DB 可能有多个 namespace）
-            Map<Integer, Set<String>> dbToNamespaces = new HashMap<>();
+            Map<Integer, Set<String>> dbToNamespaces = new HashMap<>(16);
             nsEnvAssignedDb.forEach((nsEnv, aDb) -> {
                 String ns = nsEnv.contains(":") ? nsEnv.substring(0, nsEnv.indexOf(':')) : nsEnv;
                 dbToNamespaces.computeIfAbsent(aDb, k -> new LinkedHashSet<>()).add(ns);
             });
 
             for (int db : multiDbManager.getScanDbs()) {
-                if (db == 0) continue; // DB0 是系统保留库，不扫描业务 key
+                // DB0 是系统保留库，不扫描业务 key
+                if (db == 0) {
+                    continue;
+                }
                 final int fdb = db;
                 multiDbManager.scanEachDb("*:*", (scanDb, fullKey) -> {
-                    if (scanDb != fdb) return;
-                    if (fullKey.startsWith("cek:") || fullKey.startsWith("config-center:")) return;
+                    if (scanDb != fdb) {
+                        return;
+                    }
+                    if (fullKey.startsWith("cek:") || fullKey.startsWith("config-center:")) {
+                        return;
+                    }
                     int colonIdx = fullKey.indexOf(':');
-                    if (colonIdx < 0) return;
+                    if (colonIdx < 0) {
+                        return;
+                    }
                     String ns = fullKey.substring(0, colonIdx);
-                    if (SYS_SEGMENTS.contains(ns)) return;
+                    if (sysSegments.contains(ns)) {
+                        return;
+                    }
                     // 用 dbToNamespaces 判断该 namespace 是否属于当前 DB
                     Set<String> nsInDb = dbToNamespaces.get(scanDb);
-                    if (nsInDb == null || !nsInDb.contains(ns)) return;
+                    if (nsInDb == null || !nsInDb.contains(ns)) {
+                        return;
+                    }
                     // 通过 DB 反查 env
                     String env = properties.resolveEnvByDb(scanDb);
-                    if (env == null || env.isEmpty()) return;
+                    if (env == null || env.isEmpty()) {
+                        return;
+                    }
                     String mapKey = scanDb + ":" + ns + ":" + env;
                     entryMap.computeIfAbsent(mapKey, k -> new NavEntry(scanDb, ns, env));
                 });
@@ -875,7 +971,9 @@ public class ConfigController {
                 String prefix = properties.buildKeyPrefix(entry.namespace, entry.env);
                 final int[] count = {0};
                 multiDbManager.scanEachDb(prefix + "*", (scanDb, fullKey) -> {
-                    if (scanDb == entry.db) count[0]++;
+                    if (scanDb == entry.db) {
+                        count[0]++;
+                    }
                 });
                 entry.configCount = count[0];
             }
@@ -883,11 +981,17 @@ public class ConfigController {
             // ④ 按 db 分组，构建导航树（排除 DB0）
             Map<Integer, List<Map<String, Object>>> dbGroups = new LinkedHashMap<>();
             for (int db : multiDbManager.getScanDbs()) {
-                if (db == 0) continue; // DB0 不显示在导航树
+                // DB0 不显示在导航树
+                if (db == 0) {
+                    continue;
+                }
                 dbGroups.put(db, new ArrayList<>());
             }
             for (NavEntry e : entryMap.values()) {
-                if (e.db == 0) continue; // 不展示 DB0 的 entry
+                // 不展示 DB0 的 entry
+                if (e.db == 0) {
+                    continue;
+                }
                 dbGroups.computeIfAbsent(e.db, k -> new ArrayList<>()).add(e.toMap());
             }
 
@@ -905,13 +1009,17 @@ public class ConfigController {
             Set<String> namespaceSet = new LinkedHashSet<>();
             Set<String> envSet = new LinkedHashSet<>();
             for (NavEntry e : entryMap.values()) {
-                if (e.db == 0) continue;
+                if (e.db == 0) {
+                    continue;
+                }
                 namespaceSet.add(e.namespace);
                 envSet.add(e.env);
             }
             Map<String, Object> cells = new LinkedHashMap<>();
             for (NavEntry e : entryMap.values()) {
-                if (e.db == 0) continue;
+                if (e.db == 0) {
+                    continue;
+                }
                 String cellKey = e.namespace + ":" + e.env;
                 // 同一 namespace:env 可能在多个 DB，取 configCount 最大的那个
                 @SuppressWarnings("unchecked")
@@ -965,7 +1073,9 @@ public class ConfigController {
 
             multiDbManager.scanEachDb("config-center:registry:*", (db, fullKey) -> {
                 String rawJson = multiDbManager.getFromDb(db, fullKey);
-                if (rawJson == null) return;
+                if (rawJson == null) {
+                    return;
+                }
                 try {
                     @SuppressWarnings("unchecked")
                     Map<String, Object> info = new com.fasterxml.jackson.databind.ObjectMapper()
@@ -1073,19 +1183,27 @@ public class ConfigController {
             @RequestParam String namespace,
             @RequestParam String allowedEnvs) {
         try {
-            if (namespace == null || namespace.trim().isEmpty()) return error("namespace 不能为空");
-            if (allowedEnvs == null || allowedEnvs.trim().isEmpty()) return error("allowedEnvs 不能为空");
+            if (namespace == null || namespace.trim().isEmpty()) {
+                return error("namespace 不能为空");
+            }
+            if (allowedEnvs == null || allowedEnvs.trim().isEmpty()) {
+                return error("allowedEnvs 不能为空");
+            }
             List<String> envList = Arrays.stream(allowedEnvs.split(","))
                     .map(String::trim).filter(s -> !s.isEmpty())
                     .collect(Collectors.toList());
-            if (envList.isEmpty()) return error("allowedEnvs 格式不正确");
+            if (envList.isEmpty()) {
+                return error("allowedEnvs 格式不正确");
+            }
             // 每个 env 独立分配 DB
             Map<String, Integer> envDbMap = appAdminService.autoAssignDbPerEnv(namespace.trim(), envList);
             List<String> noConfig = envDbMap.entrySet().stream()
                     .filter(e -> e.getValue() < 0)
                     .map(Map.Entry::getKey)
                     .collect(Collectors.toList());
-            if (!noConfig.isEmpty()) return error("以下 env 在 env-db-mapping 中无可用 DB 配置: " + noConfig);
+            if (!noConfig.isEmpty()) {
+                return error("以下 env 在 env-db-mapping 中无可用 DB 配置: " + noConfig);
+            }
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("namespace", namespace.trim());
             result.put("envDbMap",  envDbMap);
@@ -1152,7 +1270,8 @@ public class ConfigController {
                 java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
                 salt = md.digest(fingerprint.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             } else {
-                salt = new byte[32]; // all-zero salt
+                // all-zero salt
+            salt = new byte[32];
             }
 
             // 3. HKDF-Extract: PRK = HMAC-SHA256(salt, ikm)
@@ -1165,7 +1284,8 @@ public class ConfigController {
             mac.init(new javax.crypto.spec.SecretKeySpec(prk, "HmacSHA256"));
             mac.update(info);
             mac.update((byte) 0x01);
-            byte[] okm = mac.doFinal();  // HmacSHA256 输出恰好 32 字节
+            // HmacSHA256 输出恰好 32 字节
+            byte[] okm = mac.doFinal();
 
             String rootKeyBase64 = java.util.Base64.getEncoder().encodeToString(okm);
 
@@ -1206,7 +1326,9 @@ public class ConfigController {
             String remark = body.containsKey("remark") ? String.valueOf(body.get("remark")) : "";
 
             Object envsObj = body.get("allowedEnvs");
-            if (!(envsObj instanceof List)) return error("allowedEnvs 必须为数组，如 [\"prod\",\"staging\"]");
+            if (!(envsObj instanceof List)) {
+                return error("allowedEnvs 必须为数组，如 [\"prod\",\"staging\"]");
+            }
             @SuppressWarnings("unchecked")
             List<String> allowedEnvs = (List<String>) envsObj;
 
@@ -1224,7 +1346,9 @@ public class ConfigController {
                 List<String> noConfig = envDbMap.entrySet().stream()
                         .filter(e -> e.getValue() < 0).map(Map.Entry::getKey)
                         .collect(Collectors.toList());
-                if (!noConfig.isEmpty()) return error("以下 env 在 env-db-mapping 中无可用 DB 配置: " + noConfig);
+                if (!noConfig.isEmpty()) {
+                    return error("以下 env 在 env-db-mapping 中无可用 DB 配置: " + noConfig);
+                }
             }
 
             Map<String, Object> result = appAdminService.registerApp(namespace, envDbMap, rootKeyContent, remark);
@@ -1273,7 +1397,9 @@ public class ConfigController {
             List<String> envList = Arrays.stream(allowedEnvs.split(","))
                     .map(String::trim).filter(s -> !s.isEmpty())
                     .collect(Collectors.toList());
-            if (envList.isEmpty()) return error("allowedEnvs 不能为空");
+            if (envList.isEmpty()) {
+                return error("allowedEnvs 不能为空");
+            }
 
             byte[] keyBytes = rootKeyFile.getBytes();
             // 每个 env 独立分配 DB
@@ -1281,7 +1407,9 @@ public class ConfigController {
             List<String> noConfig = envDbMap.entrySet().stream()
                     .filter(e -> e.getValue() < 0).map(Map.Entry::getKey)
                     .collect(Collectors.toList());
-            if (!noConfig.isEmpty()) return error("以下 env 在 env-db-mapping 中无可用 DB 配置: " + noConfig);
+            if (!noConfig.isEmpty()) {
+                return error("以下 env 在 env-db-mapping 中无可用 DB 配置: " + noConfig);
+            }
             Map<String, Object> result = appAdminService.registerAppWithFileBytes(namespace, envDbMap, keyBytes, remark);
             if (Boolean.TRUE.equals(result.get("success"))) {
                 // 注册成功后为每个 env 初始化 CEK
@@ -1513,7 +1641,9 @@ public class ConfigController {
      * 例如："mail-box:prod:jwt.secret" → "mail-box"
      */
     private String parseNsFromKey(String key) {
-        if (key == null || !key.contains(":")) return properties.getNamespace();
+        if (key == null || !key.contains(":")) {
+            return properties.getNamespace();
+        }
         return key.substring(0, key.indexOf(':'));
     }
 
@@ -1568,13 +1698,17 @@ public class ConfigController {
      * @return 最终使用的 DB 编号
      */
     private int resolveTargetDb(Integer db, String namespace, String env) {
-        if (db != null) return db;
+        if (db != null) {
+            return db;
+        }
         // 尝试从准入记录读取 assignedDb
         try {
             Map<String, Object> appInfo = appAdminService.getApp(namespace, env);
             if (appInfo != null && appInfo.containsKey("assignedDb")) {
                 Object dbObj = appInfo.get("assignedDb");
-                if (dbObj instanceof Number) return ((Number) dbObj).intValue();
+                if (dbObj instanceof Number) {
+                    return ((Number) dbObj).intValue();
+                }
             }
         } catch (Exception e) {
             log.debug("从准入记录读取 assignedDb 失败，回退到 DB0: namespace={}, env={}, error={}", namespace, env, e.getMessage());
@@ -1615,7 +1749,9 @@ public class ConfigController {
     }
 
     private int parseDb(Object dbObj) {
-        if (dbObj == null) throw new IllegalArgumentException("db 不能为空");
+        if (dbObj == null) {
+            throw new IllegalArgumentException("db 不能为空");
+        }
         try {
             return Integer.parseInt(String.valueOf(dbObj));
         } catch (NumberFormatException e) {

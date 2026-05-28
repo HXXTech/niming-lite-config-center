@@ -30,6 +30,9 @@ import java.util.Map;
  *   <li>不允许同一 DB 出现在多个 env 中（一个 DB 只能属于一个 env）</li>
  * </ul>
  */
+/**
+ * @author sanyecao
+ */
 @Component
 public class EnvDbMappingPublisher implements ApplicationListener<ApplicationReadyEvent> {
 
@@ -78,7 +81,9 @@ public class EnvDbMappingPublisher implements ApplicationListener<ApplicationRea
         List<Integer> seen = new ArrayList<>();
         for (Map.Entry<String, List<Integer>> entry : mapping.entrySet()) {
             List<Integer> dbs = entry.getValue();
-            if (dbs == null) continue;
+            if (dbs == null) {
+                continue;
+            }
             for (Integer db : dbs) {
                 if (seen.contains(db)) {
                     // 找出哪个 env 已经占用了这个 DB

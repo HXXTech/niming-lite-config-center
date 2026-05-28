@@ -12,6 +12,8 @@ import java.util.Map;
 
 /**
  * 管理后台配置属性。
+ *
+ * @author sanyecao
  */
 @Component
 @ConfigurationProperties(prefix = "niming.lite.config.center")
@@ -169,7 +171,8 @@ public class ManagerProperties {
                 return entry.getKey();
             }
         }
-        return env; // 兜底：返回全局 env
+        // 兜底：返回全局 env
+        return env;
     }
 
     /**

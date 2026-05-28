@@ -15,6 +15,8 @@ import study.niming.lite.config.center.security.CekStore;
  * <p>
  * manager 不在启动阶段初始化全局 CEK；仅在注册应用、加解密、轮转等已知
  * namespace+env 场景下，按对应的 rootkey 文件动态创建 {@link CekManager}。
+ *
+ * @author sanyecao
  */
 @Configuration
 public class CekManagerConfig {

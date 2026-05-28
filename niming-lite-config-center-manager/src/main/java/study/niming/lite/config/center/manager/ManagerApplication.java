@@ -16,6 +16,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
  *      --niming.lite.config.center.redis-host=127.0.0.1 \
  *      --niming.lite.config.center.namespace=my-app
  * </pre>
+ * @author sanyecao
  */
 @SpringBootApplication
 public class ManagerApplication {

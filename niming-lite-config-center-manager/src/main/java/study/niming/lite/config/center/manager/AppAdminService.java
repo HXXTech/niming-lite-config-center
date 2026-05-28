@@ -40,6 +40,7 @@ import java.util.*;
  * rootKeyContent 不写入 Redis，仅落本地磁盘。
  * <p>
  * <b>唯一性规则</b>：同一 namespace 在同一 env 下不可重复注册（active 状态）。
+ * @author sanyecao
  */
 public class AppAdminService {
 
@@ -80,23 +81,30 @@ public class AppAdminService {
     public Map<String, Object> registerApp(String namespace, Map<String, Integer> envDbMap,
                                            String rootKeyContent, String remark) {
         // ── 参数校验 ──
-        if (namespace == null || namespace.trim().isEmpty()) return fail("namespace 不能为空");
-        namespace = namespace.trim();
-        if (envDbMap == null || envDbMap.isEmpty()) return fail("envDbMap 不能为空，至少需要指定一个环境");
-        for (Map.Entry<String, Integer> e : envDbMap.entrySet()) {
-            if (e.getValue() == null || e.getValue() == 0)
-                return fail("env='" + e.getKey() + "' 的 assignedDb 不能为 0，DB0 为系统保留库");
+        if (namespace == null || namespace.trim().isEmpty()) {
+            return fail("namespace 不能为空");
         }
-        if (rootKeyContent == null || rootKeyContent.trim().isEmpty())
+        namespace = namespace.trim();
+        if (envDbMap == null || envDbMap.isEmpty()) {
+            return fail("envDbMap 不能为空，至少需要指定一个环境");
+        }
+        for (Map.Entry<String, Integer> e : envDbMap.entrySet()) {
+            if (e.getValue() == null || e.getValue() == 0) {
+                return fail("env='" + e.getKey() + "' 的 assignedDb 不能为 0，DB0 为系统保留库");
+            }
+        }
+        if (rootKeyContent == null || rootKeyContent.trim().isEmpty()) {
             return fail("rootKeyContent 不能为空，请提供 Base64 编码的 32 字节根密钥");
+        }
         rootKeyContent = rootKeyContent.trim();
 
         // 校验 rootKeyContent 是合法的 Base64 且解码后为 32 字节，解码结果直接写盘
         byte[] rawKeyBytes;
         try {
             rawKeyBytes = Base64.getDecoder().decode(rootKeyContent);
-            if (rawKeyBytes.length != 32)
+            if (rawKeyBytes.length != 32) {
                 return fail("rootKeyContent 解码后长度为 " + rawKeyBytes.length + " 字节，根密钥必须为 32 字节");
+            }
         } catch (IllegalArgumentException e) {
             return fail("rootKeyContent 不是合法的 Base64 编码: " + e.getMessage());
         }
@@ -116,19 +124,27 @@ public class AppAdminService {
     public Map<String, Object> registerAppWithFileBytes(String namespace, Map<String, Integer> envDbMap,
                                                         byte[] keyFileBytes, String remark) {
         // ── 参数校验 ──
-        if (namespace == null || namespace.trim().isEmpty()) return fail("namespace 不能为空");
-        namespace = namespace.trim();
-        if (envDbMap == null || envDbMap.isEmpty()) return fail("envDbMap 不能为空，至少需要指定一个环境");
-        for (Map.Entry<String, Integer> e : envDbMap.entrySet()) {
-            if (e.getValue() == null || e.getValue() == 0)
-                return fail("env='" + e.getKey() + "' 的 assignedDb 不能为 0，DB0 为系统保留库");
+        if (namespace == null || namespace.trim().isEmpty()) {
+            return fail("namespace 不能为空");
         }
-        if (keyFileBytes == null || keyFileBytes.length == 0) return fail("root.key 文件内容不能为空");
+        namespace = namespace.trim();
+        if (envDbMap == null || envDbMap.isEmpty()) {
+            return fail("envDbMap 不能为空，至少需要指定一个环境");
+        }
+        for (Map.Entry<String, Integer> e : envDbMap.entrySet()) {
+            if (e.getValue() == null || e.getValue() == 0) {
+                return fail("env='" + e.getKey() + "' 的 assignedDb 不能为 0，DB0 为系统保留库");
+            }
+        }
+        if (keyFileBytes == null || keyFileBytes.length == 0) {
+            return fail("root.key 文件内容不能为空");
+        }
 
         // 校验文件内容有效性（原始 32 字节 或 Base64 解码后 32 字节），统一转为原始 32 字节写盘
         byte[] rawKeyBytes = tryDecodeKeyBytes(keyFileBytes);
-        if (rawKeyBytes == null)
+        if (rawKeyBytes == null) {
             return fail("root.key 文件内容无效：既不是合法的 Base64 编码（解码后 32 字节），也不是原始 32 字节二进制");
+        }
 
         return doRegisterApp(namespace, envDbMap, rawKeyBytes, remark);
     }
@@ -144,9 +160,13 @@ public class AppAdminService {
      * @return 分配的 DB 编号，-1 表示该 env 无可用 DB 配置
      */
     public int autoAssignDbForEnv(String namespace, String env) {
-        if (env == null || env.trim().isEmpty()) return -1;
+        if (env == null || env.trim().isEmpty()) {
+            return -1;
+        }
         List<Integer> dbs = managerProperties.getDbsForEnv(env.trim());
-        if (dbs.isEmpty()) return -1;
+        if (dbs.isEmpty()) {
+            return -1;
+        }
 
         // MD5 最后一字节低 4 位 → 0~15，对 DB 列表长度取模
         int modIndex = 0;
@@ -165,7 +185,8 @@ public class AppAdminService {
             int idx = (modIndex + i) % dbs.size();
             int db = dbs.get(idx);
             if (occupancy.get(db) == null) {
-                return db; // 空闲，直接返回
+                // 空闲，直接返回
+                return db;
             }
         }
         // 全部占用：按 MD5 取模分配（同一 DB 允许多个应用共存）
@@ -183,7 +204,9 @@ public class AppAdminService {
      */
     public Map<String, Integer> autoAssignDbPerEnv(String namespace, List<String> allowedEnvs) {
         Map<String, Integer> result = new LinkedHashMap<>();
-        if (allowedEnvs == null) return result;
+        if (allowedEnvs == null) {
+            return result;
+        }
         for (String env : allowedEnvs) {
             result.put(env, autoAssignDbForEnv(namespace, env));
         }
@@ -197,7 +220,9 @@ public class AppAdminService {
      */
     @Deprecated
     public int autoAssignDb(String namespace, List<String> allowedEnvs) {
-        if (allowedEnvs == null || allowedEnvs.isEmpty()) return -1;
+        if (allowedEnvs == null || allowedEnvs.isEmpty()) {
+            return -1;
+        }
         return autoAssignDbForEnv(namespace, allowedEnvs.get(0));
     }
 
@@ -301,9 +326,12 @@ public class AppAdminService {
         List<Integer> dbs = managerProperties.getDbsForEnv(envName);
         Map<Integer, String> occupancy = new LinkedHashMap<>();
         for (Integer db : dbs) {
-            occupancy.put(db, null); // 默认未占用
+            // 默认未占用
+            occupancy.put(db, null);
         }
-        if (occupancy.isEmpty()) return occupancy;
+        if (occupancy.isEmpty()) {
+            return occupancy;
+        }
 
         Set<String> keys = scanAppKeys();
         for (String key : keys) {
@@ -311,11 +339,17 @@ public class AppAdminService {
             List<Map<String, Object>> entries = readEnvEntries(ns);
             for (Map<String, Object> entry : entries) {
                 String entryEnv = String.valueOf(entry.getOrDefault("env", ""));
-                if (!envName.equalsIgnoreCase(entryEnv)) continue;
+                if (!envName.equalsIgnoreCase(entryEnv)) {
+                    continue;
+                }
                 String status = String.valueOf(entry.getOrDefault("status", "active"));
-                if (!"active".equalsIgnoreCase(status)) continue;
+                if (!"active".equalsIgnoreCase(status)) {
+                    continue;
+                }
                 Object dbObj = entry.get("assignedDb");
-                if (dbObj == null) continue;
+                if (dbObj == null) {
+                    continue;
+                }
                 int db = Integer.parseInt(String.valueOf(dbObj));
                 if (occupancy.containsKey(db)) {
                     occupancy.put(db, ns);
@@ -357,12 +391,16 @@ public class AppAdminService {
      * 3. 否则返回 null（无效）
      */
     private byte[] tryDecodeKeyBytes(byte[] fileBytes) {
-        if (fileBytes.length == 32) return fileBytes;
+        if (fileBytes.length == 32) {
+            return fileBytes;
+        }
         try {
             // 去掉可能的换行/空白后尝试 Base64 解码
             String text = new String(fileBytes, StandardCharsets.UTF_8).trim();
             byte[] decoded = Base64.getDecoder().decode(text);
-            if (decoded.length == 32) return decoded;
+            if (decoded.length == 32) {
+                return decoded;
+            }
         } catch (Exception ignored) {}
         return null;
     }
@@ -403,7 +441,9 @@ public class AppAdminService {
         } catch (Exception e) {
             log.warn("SCAN 应用准入记录失败，降级为 keys 命令: {}", e.getMessage());
             Set<String> fallback = systemRedisTemplate.keys(APP_KEY_PREFIX + "*");
-            if (fallback != null) keys.addAll(fallback);
+            if (fallback != null) {
+                keys.addAll(fallback);
+            }
         }
         return keys;
     }
@@ -421,7 +461,9 @@ public class AppAdminService {
     public List<Map<String, Object>> readEnvEntries(String namespace) {
         String appKey = APP_KEY_PREFIX + namespace;
         String rawJson = systemRedisTemplate.opsForValue().get(appKey);
-        if (rawJson == null) return new ArrayList<>();
+        if (rawJson == null) {
+            return new ArrayList<>();
+        }
         try {
             rawJson = rawJson.trim();
             if (rawJson.startsWith("[")) {
@@ -464,12 +506,16 @@ public class AppAdminService {
         Object envsObj = old.get("allowedEnvs");
         List<String> envs = new ArrayList<>();
         if (envsObj instanceof List) {
-            for (Object o : (List<?>) envsObj) envs.add(String.valueOf(o));
+            for (Object o : (List<?>) envsObj) {
+                envs.add(String.valueOf(o));
+            }
         }
         if (envs.isEmpty()) {
             // 无 allowedEnvs，用 assignedDb 反查 env
             String inferredEnv = managerProperties.resolveEnvByDb(assignedDb);
-            if (inferredEnv != null && !inferredEnv.isEmpty()) envs.add(inferredEnv);
+            if (inferredEnv != null && !inferredEnv.isEmpty()) {
+                envs.add(inferredEnv);
+            }
         }
         for (String env : envs) {
             // 旧格式所有 env 共用同一 assignedDb，迁移时保留
@@ -547,7 +593,9 @@ public class AppAdminService {
                 break;
             }
         }
-        if (matched == null) return null;
+        if (matched == null) {
+            return null;
+        }
         Map<String, Object> result = new LinkedHashMap<>(matched);
         result.put("namespace", namespace);
         // 从本地文件读取 rootKeyContent
@@ -592,7 +640,9 @@ public class AppAdminService {
      */
     public Map<String, Object> setEnvStatus(String namespace, String env, String newStatus) {
         List<Map<String, Object>> entries = readEnvEntries(namespace);
-        if (entries.isEmpty()) return fail("应用 '" + namespace + "' 不存在");
+        if (entries.isEmpty()) {
+            return fail("应用 '" + namespace + "' 不存在");
+        }
         boolean changed = false;
         for (Map<String, Object> entry : entries) {
             if (env == null || env.isEmpty() || env.equals(String.valueOf(entry.get("env")))) {
@@ -600,7 +650,9 @@ public class AppAdminService {
                 changed = true;
             }
         }
-        if (!changed) return fail("应用 '" + namespace + "' 中未找到 env='" + env + "' 的记录");
+        if (!changed) {
+            return fail("应用 '" + namespace + "' 中未找到 env='" + env + "' 的记录");
+        }
         try {
             writeEnvEntries(namespace, entries);
             log.info("应用状态已变更: namespace={}, env={}, newStatus={}", namespace,
@@ -625,7 +677,9 @@ public class AppAdminService {
      */
     public Map<String, Object> deleteApp(String namespace, String env) {
         List<Map<String, Object>> entries = readEnvEntries(namespace);
-        if (entries.isEmpty()) return fail("应用 '" + namespace + "' 不存在");
+        if (entries.isEmpty()) {
+            return fail("应用 '" + namespace + "' 不存在");
+        }
 
         List<Map<String, Object>> toDelete = new ArrayList<>();
         for (Map<String, Object> entry : entries) {

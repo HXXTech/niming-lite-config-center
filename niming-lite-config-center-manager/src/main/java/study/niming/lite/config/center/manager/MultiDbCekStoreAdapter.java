@@ -10,6 +10,8 @@ import study.niming.lite.config.center.security.CekStore;
  * <p>
  * 本适配器在读写 CEK 时通过 {@link MultiDbRedisManager} 切换到指定 DB，
  * 解决了默认 {@code RedisCekStoreAdapter} 固定在 DB0 导致跨 DB 解密失败的问题。
+ *
+ * @author sanyecao
  */
 public class MultiDbCekStoreAdapter implements CekStore {
 
