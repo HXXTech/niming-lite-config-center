@@ -232,7 +232,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                         String innerJarEntry = rest.substring(0, innerSep);
                         java.util.jar.JarEntry innerEntry = outerJar.getJarEntry(innerJarEntry);
                         if (innerEntry != null) {
-                            try (java.io.InputStream is = outerJar.getInputStream(innerEntry);
+                            try (InputStream is = outerJar.getInputStream(innerEntry);
                                  java.util.jar.JarInputStream jis = new java.util.jar.JarInputStream(is)) {
                                 java.util.jar.JarEntry entry;
                                 while ((entry = jis.getNextJarEntry()) != null) {
@@ -303,7 +303,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
      */
     private static java.lang.reflect.Field[] getAllFields(Class<?> clazz) {
         return EAGER_FIELD_CACHE.computeIfAbsent(clazz, c -> {
-            java.util.List<java.lang.reflect.Field> fields = new java.util.ArrayList<>();
+            List<java.lang.reflect.Field> fields = new ArrayList<>();
             Class<?> current = c;
             while (current != null && current != Object.class) {
                 fields.addAll(Arrays.asList(current.getDeclaredFields()));
@@ -685,7 +685,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         private final int currentVersion;
 
         /** CEK 内存缓存，key = 版本号，value = 明文 CEK 字节（使用后清零） */
-        private final java.util.Map<Integer, byte[]> cekCache = new java.util.HashMap<>(4);
+        private final Map<Integer, byte[]> cekCache = new HashMap<>(4);
 
         RawCekDecryptor(RawRedisClient rawRedis, String namespace, int currentVersion) {
             this.rawRedis = rawRedis;
@@ -720,6 +720,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 } finally {
                     // 不清零 cek：cekCache 持有同一引用，清零会破坏缓存
                     // 缓存在 close() 时统一清零
+                    assert true; // no-op: cekCache 由 close() 统一清零
                 }
             }
             throw new IllegalStateException(
@@ -751,16 +752,16 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 String cekPlain = AesSecureTool.decrypt(cekCipherText, rootKey);
                 cekBytes = java.util.Base64.getDecoder().decode(cekPlain);
                 // 缓存副本，供同一次启动中多个加密 key 复用
-                byte[] toCache = java.util.Arrays.copyOf(cekBytes, cekBytes.length);
+                byte[] toCache = Arrays.copyOf(cekBytes, cekBytes.length);
                 cekCache.put(version, toCache);
                 log.debug("EagerValue：CEK 版本 {} 加载成功", version);
                 return toCache;
             } finally {
                 if (rootKey != null) {
-                    java.util.Arrays.fill(rootKey, (byte) 0);
+                    Arrays.fill(rootKey, (byte) 0);
                 }
                 if (cekBytes != null) {
-                    java.util.Arrays.fill(cekBytes, (byte) 0);
+                    Arrays.fill(cekBytes, (byte) 0);
                 }
             }
         }
@@ -771,7 +772,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         void wipe() {
             for (byte[] cek : cekCache.values()) {
                 if (cek != null) {
-                    java.util.Arrays.fill(cek, (byte) 0);
+                    Arrays.fill(cek, (byte) 0);
                 }
             }
             cekCache.clear();
@@ -834,6 +835,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         int    eagerTimeoutMs;
         String cacheDir;
 
+        @SuppressWarnings("PMD.AvoidUsingHardCodedIP")
         static EagerLoadConfig from(ConfigurableEnvironment env) {
             EagerLoadConfig cfg = new EagerLoadConfig();
             cfg.redisHost     = env.getProperty("niming.lite.config.center.redis-host", "127.0.0.1");
@@ -946,6 +948,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 // 按 "env" 字段逐段匹配，找到对应条目后提取 assignedDb
                 // 使用简单字符串解析，不依赖任何 JSON 库
                 String[] entries = splitJsonArray(trimmed);
+                Integer resolvedDb = null;
                 for (String entry : entries) {
                     String entryEnv = extractJsonString(entry, "env");
                     if (!env.equalsIgnoreCase(entryEnv)) {
@@ -968,7 +971,10 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                         log.warn("EagerValue：assignedDb=0（系统保留库），namespace={}, env={}", namespace, env);
                         return -1;
                     }
-                    return db;
+                    resolvedDb = db;
+                }
+                if (resolvedDb != null) {
+                    return resolvedDb;
                 }
                 log.warn("EagerValue：准入记录中未找到 env='{}' 的条目，namespace={}", env, namespace);
             } catch (Exception e) {
@@ -981,7 +987,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
          * 将 JSON 数组字符串拆分为各元素字符串（浅层拆分，不递归处理嵌套对象）。
          */
         private static String[] splitJsonArray(String json) {
-            java.util.List<String> parts = new java.util.ArrayList<>();
+            List<String> parts = new ArrayList<>();
             int depth = 0;
             int start = -1;
             for (int i = 0; i < json.length(); i++) {

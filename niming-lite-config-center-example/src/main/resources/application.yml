@@ -1,0 +1,55 @@
+# ============================================================
+# niming-lite-config-center-example 配置
+# ============================================================
+# 本文件仅提供 Spring Boot 和配置中心框架的启动参数。
+# @ConfigValue / @EagerValue 的配置值存储在 Redis 中，
+# 缺失时使用注解中的 defaultValue 兜底。
+# ============================================================
+
+server:
+  port: 8080
+
+# 配置中心框架参数
+niming:
+  lite:
+    config:
+      center:
+        # Redis 连接（根据实际环境修改）
+        redis-host: 127.0.0.1
+        redis-port: 6379
+        # 命名空间（生产环境区分不同项目）
+        namespace: example
+        env: dev
+# ============================================================
+# @ConfigValue 使用的配置 Key（需通过 manager 管理端写入 Redis）：
+#
+#   app.name                    — 应用名称（String）
+#   app.max-retry               — 最大重试次数（int）
+#   app.timeout-ms              — 超时毫秒数（Long）
+#   app.debug                   — 调试开关（boolean，默认 false）
+#   app.feature                 — 功能开关（Boolean）
+#   pay.alipay.secret           — 支付宝密钥（encrypted=true，加密存储）
+#   db.url                      — 数据库 URL（String，默认 jdbc:mysql://localhost:3306/test）
+#   biz.price-factor            — 价格系数（Double，默认 1.0）
+#   global.rate-limit           — 全局速率限制（static int，默认 100）
+#   holder.app-name             — Holder 模式 — 应用名（String）
+#   holder.version              — Holder 模式 — 版本号（String，默认 1.0.0）
+#
+# @EagerValue 使用的配置 Key（需通过 manager 管理端写入 Redis）：
+#
+#   redis.host                  — Redis 主机（String，默认 127.0.0.1）
+#   redis.port                  — Redis 端口（Integer，默认 6379）
+#   eager.app-config            — 应用配置 POJO（JSON 对象）
+#   eager.server-nodes          — 服务器节点列表（JSON 数组）
+#   eager.region-configs        — 区域配置 Map（JSON 对象）
+#   eager.api-secret            — API 密钥（encrypted=true，加密存储，默认 default-secret）
+#   eager.max-connections       — 最大连接数（Long，默认 200）
+#
+# POJO JSON 示例：
+#   eager.app-config:
+#     {"name":"my-app","version":"2.0.0","debug":true}
+#   eager.server-nodes:
+#     [{"host":"10.0.0.1","port":8080,"region":"cn-hangzhou"},{"host":"10.0.0.2","port":8080,"region":"cn-shanghai"}]
+#   eager.region-configs:
+#     {"cn":{"name":"china","version":"1.0","debug":false},"us":{"name":"america","version":"1.0","debug":true}}
+# ============================================================

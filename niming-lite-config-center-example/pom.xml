@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+         http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>study.niming</groupId>
+        <artifactId>niming-lite-config-center-parent</artifactId>
+        <version>2.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>niming-lite-config-center-example</artifactId>
+    <packaging>jar</packaging>
+
+    <name>niming-lite-config-center-example</name>
+    <description>
+        @ConfigValue 与 @EagerValue 全场景使用示例。
+        涵盖 String/int/Long/boolean/Double、加密配置、POJO/List/Map 复杂类型、
+        AbstractConfigDrivenHolder 模式、@OnConfigChanged 回调、static 字段注入。
+        提供 REST 接口查看配置值。
+    </description>
+
+    <dependencies>
+        <!-- 配置中心核心 starter（含 @ConfigValue / @EagerValue 注解及注入能力） -->
+        <dependency>
+            <groupId>study.niming</groupId>
+            <artifactId>niming-lite-config-center-core</artifactId>
+        </dependency>
+
+        <!-- Spring Boot Web（提供 REST 接口） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+
+        <!-- 配置属性绑定提示 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-configuration-processor</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <!-- 日志 -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
+
+        <!-- 测试 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <version>${spring.boot.version}</version>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>repackage</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

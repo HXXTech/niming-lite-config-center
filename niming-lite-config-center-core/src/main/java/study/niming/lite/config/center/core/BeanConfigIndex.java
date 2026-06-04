@@ -9,6 +9,7 @@ import study.niming.lite.config.center.annotation.OnConfigChanged;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -259,7 +260,7 @@ public class BeanConfigIndex implements ConfigIndex {
         count += before - aliveBindings.size();
 
         // 清理 fieldIndex 各 key 下的列表，移除空列表对应的 key
-        for (java.util.Iterator<Map.Entry<String, List<FieldBinding>>> it =
+        for (Iterator<Map.Entry<String, List<FieldBinding>>> it =
                 fieldIndex.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<String, List<FieldBinding>> entry = it.next();
             List<FieldBinding> list = entry.getValue();
@@ -281,7 +282,7 @@ public class BeanConfigIndex implements ConfigIndex {
         }
 
         // 清理 callbackIndex 各 key 下的列表，移除空列表对应的 key
-        for (java.util.Iterator<Map.Entry<String, List<MethodBinding>>> it =
+        for (Iterator<Map.Entry<String, List<MethodBinding>>> it =
                 callbackIndex.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<String, List<MethodBinding>> entry = it.next();
             List<MethodBinding> list = entry.getValue();
@@ -404,7 +405,7 @@ public class BeanConfigIndex implements ConfigIndex {
         public final boolean isEncrypted;
 
         public FieldBinding(Object bean, Field field, String configKey, boolean isEncrypted) {
-            this.isStatic = java.lang.reflect.Modifier.isStatic(field.getModifiers());
+            this.isStatic = Modifier.isStatic(field.getModifiers());
             // static 字段不持有 bean 引用
             this.beanRef = isStatic ? null : new WeakReference<>(bean);
             this.field = field;
@@ -422,7 +423,7 @@ public class BeanConfigIndex implements ConfigIndex {
          * @return Bean 实例，若已被 GC 回收或为 static 字段则返回 {@code null}
          */
         public Object getBean() {
-            return isStatic ? null : (beanRef != null ? beanRef.get() : null);
+            return isStatic ? null : beanRef != null ? beanRef.get() : null;
         }
 
         /**

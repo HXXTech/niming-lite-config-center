@@ -237,7 +237,6 @@ public class ConfigContextImpl implements ConfigContext {
             log.warn("memoryCache 条目数已达上限 {}，拒绝缓存新 key: {}。"
                             + "建议检查是否有动态拼接的配置 key 被传入 configContext.get()",
                     MEMORY_CACHE_WARN_THRESHOLD, key);
-            return;
         }
     }
 

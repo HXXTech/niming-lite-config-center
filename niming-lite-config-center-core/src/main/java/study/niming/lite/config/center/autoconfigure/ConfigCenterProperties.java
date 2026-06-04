@@ -20,6 +20,7 @@ public class ConfigCenterProperties {
 
     // ── Redis 连接 ──────────────────────────────────────────
 
+    @SuppressWarnings("PMD.AvoidUsingHardCodedIP")
     private String redisHost = "127.0.0.1";
     private int redisPort = 6379;
     /**

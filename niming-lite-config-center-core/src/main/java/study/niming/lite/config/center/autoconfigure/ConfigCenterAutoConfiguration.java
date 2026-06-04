@@ -31,6 +31,7 @@ import study.niming.lite.config.center.security.CekManager;
 import study.niming.lite.config.center.security.SecureConfigLoader;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -183,9 +184,9 @@ public class ConfigCenterAutoConfiguration
         }
 
         try {
-            java.util.List<Map<String, Object>> entries =
+            List<Map<String, Object>> entries =
                     mapper.readValue(json,
-                        new com.fasterxml.jackson.core.type.TypeReference<java.util.List<Map<String, Object>>>() {});
+                        new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Object>>>() {});
 
             // 按 namespace+env 精确匹配条目
             Map<String, Object> matched = null;
@@ -552,7 +553,7 @@ public class ConfigCenterAutoConfiguration
 
         // 字段注入完成后，触发所有 Holder 首次 rebuild，完成持有对象的初始构建。
         // 任一 Holder 首次构建失败都应直接阻断启动，避免应用带着未初始化对象继续运行。
-        java.util.List<String> failedHolders = new java.util.ArrayList<>();
+        List<String> failedHolders = new ArrayList<>();
         index.getHolderBeans().forEach(holder -> {
             try {
                 holder.rebuild();

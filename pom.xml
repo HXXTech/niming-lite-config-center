@@ -19,6 +19,7 @@
         <module>niming-lite-config-center-security-tool</module>
         <module>niming-lite-config-center-core</module>
         <module>niming-lite-config-center-manager</module>
+        <module>niming-lite-config-center-example</module>
     </modules>
 
     <properties>
@@ -59,6 +60,11 @@
             <dependency>
                 <groupId>study.niming</groupId>
                 <artifactId>niming-lite-config-center-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>study.niming</groupId>
+                <artifactId>niming-lite-config-center-example</artifactId>
                 <version>${project.version}</version>
             </dependency>
 
