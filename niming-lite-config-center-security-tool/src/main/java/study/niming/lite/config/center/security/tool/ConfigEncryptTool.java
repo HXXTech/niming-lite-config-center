@@ -62,7 +62,7 @@ public class ConfigEncryptTool {
 
         byte[] cek = null;
         try {
-            cek = resolveCek(config, rootKey);
+            cek = resolveCek(config);
             String cipherText = AesSecureTool.encrypt(plainText, cek);
 
             System.out.println("[OK] 加密成功");
@@ -87,7 +87,7 @@ public class ConfigEncryptTool {
     /**
      * 解析或生成 CEK。
      */
-    private static byte[] resolveCek(Config config, byte[] rootKey) {
+    private static byte[] resolveCek(Config config) {
         byte[] cek = new byte[32];
         java.security.SecureRandom random = new java.security.SecureRandom();
         random.nextBytes(cek);

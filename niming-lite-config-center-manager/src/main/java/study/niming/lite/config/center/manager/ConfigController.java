@@ -308,11 +308,11 @@ public class ConfigController {
             }
 
             Object keysObj = body.get("keys");
-            if (!(keysObj instanceof java.util.List)) {
+            if (!(keysObj instanceof List)) {
                 return error("keys 必须为数组");
             }
             @SuppressWarnings("unchecked")
-            java.util.List<String> keys = (java.util.List<String>) keysObj;
+            List<String> keys = (List<String>) keysObj;
             if (keys.isEmpty()) {
                 return error("keys 不能为空");
             }
@@ -370,7 +370,7 @@ public class ConfigController {
                     // 写入目标（版本从 1 重新开始，updatedBy 标记为 copy）
                     ConfigMeta targetMeta = new ConfigMeta(
                             srcMeta.getValue(),
-                            srcMeta.getType() != null ? srcMeta.getType() : study.niming.lite.config.center.common.DataType.STRING,
+                            srcMeta.getType() != null ? srcMeta.getType() : DataType.STRING,
                             srcMeta.getDesc(),
                             srcMeta.isEncrypted()
                     );
@@ -582,7 +582,7 @@ public class ConfigController {
                     type = oldMeta.getType();
                 }
                 String desc = body.containsKey("desc") ? (String) body.get("desc")
-                        : (oldMeta != null ? oldMeta.getDesc() : null);
+                        : oldMeta != null ? oldMeta.getDesc() : null;
 
                 ConfigMeta meta = new ConfigMeta(cipherText, type, desc, true);
                 meta.withNextVersion(oldMeta);
@@ -1287,12 +1287,12 @@ public class ConfigController {
             // HmacSHA256 输出恰好 32 字节
             byte[] okm = mac.doFinal();
 
-            String rootKeyBase64 = java.util.Base64.getEncoder().encodeToString(okm);
+            String rootKeyBase64 = Base64.getEncoder().encodeToString(okm);
 
             // 安全清零中间值
-            java.util.Arrays.fill(ikm,  (byte) 0);
-            java.util.Arrays.fill(prk,  (byte) 0);
-            java.util.Arrays.fill(okm,  (byte) 0);
+            Arrays.fill(ikm,  (byte) 0);
+            Arrays.fill(prk,  (byte) 0);
+            Arrays.fill(okm,  (byte) 0);
 
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("rootKeyBase64", rootKeyBase64);
@@ -1678,6 +1678,7 @@ public class ConfigController {
      * @param db  key 所在的 Redis DB 编号
      * @return 对应的 env 名称
      */
+    @SuppressWarnings("PMD.UnusedFormalParameter")
     private String parseEnvFromKey(String key, int db) {
         return properties.resolveEnvByDb(db);
     }

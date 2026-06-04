@@ -94,10 +94,8 @@ public class RootKeyGenTool {
      */
     private static String parseArgs(String[] args) {
         for (int i = 0; i < args.length; i++) {
-            if ("--output".equals(args[i]) || "-o".equals(args[i])) {
-                if (i + 1 < args.length) {
-                    return args[i + 1];
-                }
+            if (("--output".equals(args[i]) || "-o".equals(args[i])) && i + 1 < args.length) {
+                return args[i + 1];
             }
         }
         return null;

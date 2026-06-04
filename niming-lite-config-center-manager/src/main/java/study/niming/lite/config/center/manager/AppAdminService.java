@@ -172,7 +172,7 @@ public class AppAdminService {
         int modIndex = 0;
         try {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
-            byte[] digest = md.digest(namespace.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] digest = md.digest(namespace.getBytes(StandardCharsets.UTF_8));
             int lastNibble = digest[digest.length - 1] & 0x0F;
             modIndex = lastNibble % dbs.size();
         } catch (Exception ignored) {
@@ -683,7 +683,7 @@ public class AppAdminService {
 
         List<Map<String, Object>> toDelete = new ArrayList<>();
         for (Map<String, Object> entry : entries) {
-            boolean envMatch = (env == null || env.isEmpty())
+            boolean envMatch = env == null || env.isEmpty()
                     || env.equals(String.valueOf(entry.get("env")));
             boolean isDisabled = "disabled".equalsIgnoreCase(
                     String.valueOf(entry.getOrDefault("status", "")));

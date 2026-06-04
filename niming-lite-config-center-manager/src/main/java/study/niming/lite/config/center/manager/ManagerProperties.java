@@ -4,7 +4,6 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 import java.util.Arrays;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -19,6 +18,7 @@ import java.util.Map;
 @ConfigurationProperties(prefix = "niming.lite.config.center")
 public class ManagerProperties {
 
+    @SuppressWarnings("PMD.AvoidUsingHardCodedIP")
     private String redisHost = "127.0.0.1";
     private int redisPort = 6379;
     private String redisUsername = "";
