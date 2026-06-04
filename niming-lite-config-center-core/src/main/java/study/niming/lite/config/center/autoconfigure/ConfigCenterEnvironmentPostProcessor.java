@@ -339,79 +339,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             Map<String, String> localPlain  = loadLocalYaml(cfg.cacheDir, PLAIN_FILE,  cfg.namespace);
             Map<String, String> localSecure = loadLocalYaml(cfg.cacheDir, SECURE_FILE, cfg.namespace);
 
-            List<String> missingKeys = new ArrayList<>();
-
-            for (EagerKeyMeta meta : eagerKeys) {
-                String value = null;
-
-                if (rawRedis != null) {
-                    try {
-                        String redisKey = buildRedisKey(cfg, meta.key);
-                        String raw = rawRedis.get(redisKey);
-                        if (raw != null) {
-                            ConfigMeta cm = ConfigMeta.parse(raw);
-                            value = (cm != null) ? cm.getValue() : null;
-                        }
-                    } catch (Exception e) {
-                        log.warn("EagerValue 从 Redis 读取失败，key={}, 原因: {}", meta.key, e.getMessage());
-                    }
-                }
-
-                if (meta.encrypted) {
-                    if (value == null) {
-                        value = localSecure.get(meta.key);
-                    }
-                } else {
-                    if (value == null) {
-                        value = localSecure.get(meta.key);
-                    }
-                    if (value == null) {
-                        value = localPlain.get(meta.key);
-                    }
-                }
-
-                if (value == null) {
-                    if (meta.defaultValue != null && !meta.defaultValue.isEmpty()) {
-                        value = meta.defaultValue;
-                        log.debug("EagerValue key={} 使用默认值", meta.key);
-                    } else {
-                        missingKeys.add(meta.key);
-                        continue;
-                    }
-                }
-
-                if (meta.encrypted) {
-                    if (!AesSecureTool.isCipherText(value)) {
-                        log.error("EagerValue key={} 标注了 encrypted=true，但读取到的值不是合法密文，启动将失败", meta.key);
-                        missingKeys.add(meta.key + " (加密配置格式非法：期望密文)");
-                        continue;
-                    }
-                    if (rawCekDecryptor != null) {
-                        try {
-                            value = rawCekDecryptor.decrypt(value);
-                        } catch (Exception e) {
-                            log.error("EagerValue 解密失败，key={}，启动将失败", meta.key);
-                            missingKeys.add(meta.key + " (解密失败: " + e.getMessage() + ")");
-                            continue;
-                        }
-                    } else {
-                        // rawRedis 连接失败，无法读取 CEK，加密配置无法解密，快速失败。
-                        log.error("EagerValue key={} 标注了 encrypted=true，但 Redis 连接不可用，无法读取 CEK 完成解密。", meta.key);
-                        missingKeys.add(meta.key + " (加密配置解密失败：Redis 不可用，无法读取 CEK)");
-                        continue;
-                    }
-                }
-
-                result.put(meta.key, value);
-                log.info("EagerValue 加载成功: key={}", meta.key);
-            }
-
-            if (!missingKeys.isEmpty()) {
-                throw new IllegalStateException(
-                        "配置中心 EagerValue 优先加载失败，以下配置项缺失或无法解密，应用无法启动：\n  - "
-                        + String.join("\n  - ", missingKeys)
-                        + "\n请检查 Redis 连接和配置项是否正确写入。");
-            }
+            loadEagerKeyValues(cfg, eagerKeys, localPlain, localSecure, rawRedis, rawCekDecryptor, result);
 
             return result;
         } finally {
@@ -426,6 +354,88 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             if (cfg.redisPassword != null) {
                 Arrays.fill(cfg.redisPassword, '\0');
             }
+        }
+    }
+
+    /**
+     * 遍历所有 EagerKey，从 Redis / 本地缓存 / 默认值加载配置，
+     * 加密项调用 CekDecryptor 解密，缺失项抛出 IllegalStateException。
+     */
+    private void loadEagerKeyValues(EagerLoadConfig cfg, Set<EagerKeyMeta> eagerKeys,
+                                     Map<String, String> localPlain, Map<String, String> localSecure,
+                                     RawRedisClient rawRedis, RawCekDecryptor rawCekDecryptor,
+                                     Map<String, Object> result) {
+        List<String> missingKeys = new ArrayList<>();
+
+        for (EagerKeyMeta meta : eagerKeys) {
+            String value = null;
+
+            if (rawRedis != null) {
+                try {
+                    String redisKey = buildRedisKey(cfg, meta.key);
+                    String raw = rawRedis.get(redisKey);
+                    if (raw != null) {
+                        ConfigMeta cm = ConfigMeta.parse(raw);
+                        value = (cm != null) ? cm.getValue() : null;
+                    }
+                } catch (Exception e) {
+                    log.warn("EagerValue 从 Redis 读取失败，key={}, 原因: {}", meta.key, e.getMessage());
+                }
+            }
+
+            if (meta.encrypted) {
+                if (value == null) {
+                    value = localSecure.get(meta.key);
+                }
+            } else {
+                if (value == null) {
+                    value = localSecure.get(meta.key);
+                }
+                if (value == null) {
+                    value = localPlain.get(meta.key);
+                }
+            }
+
+            if (value == null) {
+                if (meta.defaultValue != null && !meta.defaultValue.isEmpty()) {
+                    value = meta.defaultValue;
+                    log.debug("EagerValue key={} 使用默认值", meta.key);
+                } else {
+                    missingKeys.add(meta.key);
+                    continue;
+                }
+            }
+
+            if (meta.encrypted) {
+                if (!AesSecureTool.isCipherText(value)) {
+                    log.error("EagerValue key={} 标注了 encrypted=true，但读取到的值不是合法密文，启动将失败", meta.key);
+                    missingKeys.add(meta.key + " (加密配置格式非法：期望密文)");
+                    continue;
+                }
+                if (rawCekDecryptor != null) {
+                    try {
+                        value = rawCekDecryptor.decrypt(value);
+                    } catch (Exception e) {
+                        log.error("EagerValue 解密失败，key={}，启动将失败", meta.key);
+                        missingKeys.add(meta.key + " (解密失败: " + e.getMessage() + ")");
+                        continue;
+                    }
+                } else {
+                    log.error("EagerValue key={} 标注了 encrypted=true，但 Redis 连接不可用，无法读取 CEK 完成解密。", meta.key);
+                    missingKeys.add(meta.key + " (加密配置解密失败：Redis 不可用，无法读取 CEK)");
+                    continue;
+                }
+            }
+
+            result.put(meta.key, value);
+            log.info("EagerValue 加载成功: key={}", meta.key);
+        }
+
+        if (!missingKeys.isEmpty()) {
+            throw new IllegalStateException(
+                    "配置中心 EagerValue 优先加载失败，以下配置项缺失或无法解密，应用无法启动：\n  - "
+                    + String.join("\n  - ", missingKeys)
+                    + "\n请检查 Redis 连接和配置项是否正确写入。");
         }
     }
 

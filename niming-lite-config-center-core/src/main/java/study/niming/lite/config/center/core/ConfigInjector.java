@@ -302,8 +302,7 @@ public class ConfigInjector {
         // 仅对 JSON 对象 {} 或数组 [] 做语义比较，其余直接字符串比较
         String o = oldVal.trim();
         String n = newVal.trim();
-        if ((o.startsWith(JSON_OBJ_PREFIX) || o.startsWith(JSON_ARR_PREFIX)) &&
-            (n.startsWith(JSON_OBJ_PREFIX) || n.startsWith(JSON_ARR_PREFIX))) {
+        if (isJsonLike(o) && isJsonLike(n)) {
             try {
                 JsonNode oldNode = objectMapper.readTree(o);
                 JsonNode newNode = objectMapper.readTree(n);
@@ -313,6 +312,13 @@ public class ConfigInjector {
             }
         }
         return false;
+    }
+
+    /**
+     * 判断字符串是否是 JSON 格式（以 { 或 [ 开头）。
+     */
+    private boolean isJsonLike(String s) {
+        return s.startsWith(JSON_OBJ_PREFIX) || s.startsWith(JSON_ARR_PREFIX);
     }
 
     public static class ConfigInjectException extends RuntimeException {
