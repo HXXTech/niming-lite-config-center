@@ -169,7 +169,7 @@ public class ConfigController {
         try {
             String rawJson = multiDbManager.getFromDb(db, key);
             if (rawJson == null) {
-                return ResponseEntity.notFound().build();
+                return error("配置不存在");
             }
             ConfigMeta meta = ConfigMeta.parse(rawJson);
             return ok(buildConfigView(db, key, meta));
@@ -263,13 +263,13 @@ public class ConfigController {
             if (db == 0) {
                 return error("DB0 为系统保留库，不允许删除业务配置");
             }
-            String key = parseRequiredString(body, "key");
+            String key = resolveFullConfigKey(body);
             boolean deleted = multiDbManager.deleteFromDb(db, key);
             if (deleted) {
                 log.info("配置已删除: DB={}, key={}", db, key);
                 return ok("配置已删除");
             } else {
-                return ResponseEntity.notFound().build();
+                return error("配置不存在");
             }
         } catch (Exception e) {
             return error("删除配置失败: " + e.getMessage());
@@ -337,8 +337,8 @@ public class ConfigController {
                     }
                     ConfigMeta srcMeta = ConfigMeta.parse(rawJson);
 
-                    // 计算目标 key：取源 key 中去掉源 namespace:env: 前缀后的短 key
-                    // 若源 key 不含冒号分隔的前缀，则直接用源 key 的最后一段
+                    // 计算目标 key：取源 key 中去掉源 namespace 前缀后的短 key
+                    // 源 key 格式可能是 namespace:key 或 key（不含冒号）
                     String shortKey = srcKey;
                     int colonCount = 0;
                     for (char c : srcKey.toCharArray()) {
@@ -346,11 +346,10 @@ public class ConfigController {
                             colonCount++;
                         }
                     }
-                    if (colonCount >= 2) {
-                        // 去掉前两段（namespace:env:）
-                        int first  = srcKey.indexOf(':');
-                        int second = srcKey.indexOf(':', first + 1);
-                        shortKey = srcKey.substring(second + 1);
+                    if (colonCount >= 1) {
+                        // 去掉第一段（namespace），兼容 namespace:key 和 namespace:env:key 两种格式
+                        int first = srcKey.indexOf(':');
+                        shortKey = srcKey.substring(first + 1);
                     }
                     String targetKey = targetPrefix + shortKey;
                     r.put("targetKey", targetKey);
@@ -512,7 +511,7 @@ public class ConfigController {
     public ResponseEntity<Map<String, Object>> decryptConfig(@RequestBody Map<String, Object> body) {
         try {
             int db = parseDb(body.get("db"));
-            String key = parseRequiredString(body, "key");
+            String key = resolveFullConfigKey(body);
             String rawJson = multiDbManager.getFromDb(db, key);
             if (rawJson == null) {
                 return error("key 不存在");
@@ -1754,7 +1753,11 @@ public class ConfigController {
             throw new IllegalArgumentException("db 不能为空");
         }
         try {
-            return Integer.parseInt(String.valueOf(dbObj));
+            int db = Integer.parseInt(String.valueOf(dbObj));
+            if (db < 0 || db >= 16) {
+                throw new IllegalArgumentException("db 取值范围为 0~15，当前值: " + db);
+            }
+            return db;
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("db 必须为整数: " + dbObj);
         }
