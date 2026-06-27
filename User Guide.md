@@ -441,7 +441,54 @@ python3 -c "import os; open(os.path.expanduser('~/.niming-lite-config-center/roo
 chmod 400 ~/.niming-lite-config-center/root.key
 ```
 
-### 5.2 第二步：配置根密钥路径
+### 5.2 第二步：配置根密钥
+
+`RootKeyLoader` 支持多种密钥来源，按以下优先级自动查找：
+
+| 优先级 | 来源 | 适用场景 |
+|--------|------|----------|
+| 1 | Docker Secret `/run/secrets/root-key` | 容器化部署（推荐） |
+| 2 | JVM 参数 `-Dconfig.root.key.path=` | 本地开发、非容器部署 |
+| 3 | 默认路径 `/secure/root.key` | 兜底 |
+
+#### 方式一：Docker Secret（容器化部署推荐）
+
+通过 Docker Compose 或 K8s Secret 将密钥文件挂载到容器内的 `/run/secrets/root-key`，应用启动时自动探测，**启动参数中无需传递任何密钥路径**，`ps aux` 和 `docker inspect` 均无法看到密钥信息。
+
+**docker-compose.yml 示例**：
+
+```yaml
+services:
+  your-app:
+    image: your-app:latest
+    secrets:
+      - root-key
+    # ... 其他配置
+
+secrets:
+  root-key:
+    file: ./keys/root.key   # 宿主机上的密钥文件路径
+```
+
+启动命令：
+
+```bash
+docker compose up -d
+```
+
+> **安全提示**：Docker Secret 以 tmpfs（内存文件系统）方式挂载，不落容器镜像层，容器停止后密钥自动消失。密钥文件仅存放在宿主机，永远不会被打进 Docker 镜像。
+
+如果使用 namespace 隔离模式（每个应用独立密钥），可以在 docker-compose.yml 中按 `{namespace}-root-key` 命名挂载：
+
+```yaml
+secrets:
+  mail-box-root-key:
+    file: ./keys/mail-box-root.key
+  other-app-root-key:
+    file: ./keys/other-app-root.key
+```
+
+#### 方式二：JVM 参数（本地开发）
 
 在启动参数中指定根密钥路径（**必须作为 JVM 参数，放在 `-jar` 之前**）：
 
@@ -449,7 +496,7 @@ chmod 400 ~/.niming-lite-config-center/root.key
 java -Dconfig.root.key.path=/secure/root.key -jar your-app.jar
 ```
 
-> **注意**：`-Dconfig.root.key.path` 必须是 JVM 参数（`-D` 前缀），不能作为 Spring 参数（`--` 前缀）传入。若路径未指定或文件不存在，加密/解密接口将返回 400 错误。
+> **注意**：`-Dconfig.root.key.path` 必须是 JVM 参数（`-D` 前缀），不能作为 Spring 参数（`--` 前缀）传入。若所有候选路径均不存在，加密/解密接口将返回错误。
 
 ### 5.3 第三步：加密配置值
 
@@ -1081,8 +1128,8 @@ A：在配置列表中，加密类型的配置行会显示「查看明文」按�
 - 所有使用 `@ConfigValue` 的字段必须声明为 `volatile`（含 `encrypted = true` 的加密配置字段）
 - `@EagerValue` 支持 `String` 及复合对象（POJO、`List`、`Map` 等）类型字段；`String` 类型字段本身不会被注入值，实际值通过 `@Value("${key}")` 从 Environment 读取；复合对象类型字段会被直接注入
 - 审计日志只在配置值真正发生变化时才写入；JSON 类型配置通过 `JsonNode.equals` 做语义比较，复合对象先序列化为 JSON 再比较，消除字段顺序差异导致的误判
-- 根密钥文件不得提交到代码仓库，建议通过密钥管理系统（KMS）或 Secret 管理工具分发
-- Redis 密码、根密钥路径等敏感信息不得明文写入配置文件，应通过环境变量注入
+- 根密钥文件不得提交到代码仓库，建议通过 Docker Secret、K8s Secret 或密钥管理系统（KMS）分发
+- Redis 密码、根密钥等敏感信息不得明文写入配置文件；容器化部署推荐通过 Docker Secret 注入（密钥自动挂载到 `/run/secrets/`，启动参数中不暴露任何路径），非容器环境可通过环境变量或 JVM 参数传入
 - `@EagerValue` 适用于连接类配置（数据库、Redis、MQ 等），普通业务配置使用 `@ConfigValue`
 - CEK 轮换建议在业务低峰期执行，轮换期间保持旧版本 CEK 至少 24 小时后再删除
 - 配置中心使用独立的 Redis 连接工厂，与宿主工程的 Redis 连接互不干扰
