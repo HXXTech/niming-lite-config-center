@@ -55,6 +55,8 @@ public class AppAdminService {
     private final String namespaceRootKeyDir;
     /** 管理端配置属性，用于查询 env 的可用 DB 列表 */
     private final ManagerProperties managerProperties;
+    /** namespace 注册表，注册/删除/启禁后触发刷新（setter 注入，避免循环依赖） */
+    private volatile NamespaceRegistry namespaceRegistry;
 
     public AppAdminService(StringRedisTemplate systemRedisTemplate,
                            ObjectMapper objectMapper,
@@ -64,6 +66,14 @@ public class AppAdminService {
         this.objectMapper = objectMapper;
         this.namespaceRootKeyDir = (namespaceRootKeyDir != null) ? namespaceRootKeyDir.trim() : "";
         this.managerProperties = managerProperties;
+    }
+
+    /**
+     * 设置 NamespaceRegistry 引用（由 RedisConfig 在 Bean 初始化后调用）。
+     * 使用 setter 注入而非构造器注入，避免 AppAdminService ↔ NamespaceRegistry 循环依赖。
+     */
+    public void setNamespaceRegistry(NamespaceRegistry namespaceRegistry) {
+        this.namespaceRegistry = namespaceRegistry;
     }
 
     // ── 注册应用 ──────────────────────────────────────────────────────────────
@@ -308,6 +318,7 @@ public class AppAdminService {
             data.put("envDbMap",     envDbMap);
             data.put("addedEnvs",    allowedEnvs);
             data.put("savedKeyFiles", savedFiles);
+            notifyRegistryRefresh();
             return ok("应用 '" + namespace + "' 注册成功，已添加环境: " + allowedEnvs, data);
         } catch (Exception e) {
             log.error("写入应用准入记录失败: namespace={}", namespace, e);
@@ -657,6 +668,7 @@ public class AppAdminService {
             writeEnvEntries(namespace, entries);
             log.info("应用状态已变更: namespace={}, env={}, newStatus={}", namespace,
                     env != null ? env : "all", newStatus);
+            notifyRegistryRefresh();
             return ok("应用 '" + namespace + "' 状态已变更为 " + newStatus, entries);
         } catch (Exception e) {
             return fail("变更应用状态失败: " + e.getMessage());
@@ -720,6 +732,7 @@ public class AppAdminService {
             data.put("namespace",    namespace);
             data.put("deletedEnvs",  deletedEnvs);
             data.put("remaining",    remaining.size());
+            notifyRegistryRefresh();
             return ok("应用 '" + namespace + "' 已删除环境: " + deletedEnvs, data);
         } catch (Exception e) {
             log.error("删除应用准入记录失败: namespace={}", namespace, e);
@@ -728,6 +741,17 @@ public class AppAdminService {
     }
 
     // ── 工具方法 ──────────────────────────────────────────────────────────────
+
+    /** 通知 NamespaceRegistry 刷新映射（注册/删除/启禁成功后调用） */
+    private void notifyRegistryRefresh() {
+        if (namespaceRegistry != null) {
+            try {
+                namespaceRegistry.refresh();
+            } catch (Exception e) {
+                log.warn("NamespaceRegistry 刷新失败: {}", e.getMessage());
+            }
+        }
+    }
 
     private Map<String, Object> ok(String message, Object data) {
         Map<String, Object> resp = new LinkedHashMap<>();

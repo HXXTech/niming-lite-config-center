@@ -25,7 +25,9 @@ niming:
         # redis-sentinel-master: mymaster
         # redis-sentinel-nodes: 192.168.1.10:26379,192.168.1.11:26379,192.168.1.12:26379
         # ─────────────────────────────────────────────────────────────────────
-        # scan-dbs 会自动合并 env-db-mapping 中的所有 DB，此处只需列出额外需要扫描的 DB（如 DB0）
+        # 启动时兜底扫描的 DB 列表，用于发现未在 DB0 注册的 namespace（仅告警，不自动注册）。
+        # 运行时不使用此配置，扫描范围完全由 DB0 应用准入记录驱动。
+        # 如无需启动发现，可留空。
         scan-dbs: 0,1,2,3,4,5,6
         namespace: default
         env: prod

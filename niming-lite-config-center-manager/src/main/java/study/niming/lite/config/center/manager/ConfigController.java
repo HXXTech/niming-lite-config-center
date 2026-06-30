@@ -36,6 +36,7 @@ public class ConfigController {
     private final MultiDbRedisManager multiDbManager;
     private final ManagerProperties properties;
     private final AppAdminService appAdminService;
+    private final NamespaceRegistry namespaceRegistry;
 
     /** 按 "db:namespace" 缓存的 CekManager，避免跨 DB/namespace 解密时 CEK 找不到 */
     private final ConcurrentHashMap<String, CekManager> cekManagerCache = new ConcurrentHashMap<>();
@@ -43,11 +44,13 @@ public class ConfigController {
     public ConfigController(@Qualifier("managerRedisTemplate") StringRedisTemplate redisTemplate,
                             MultiDbRedisManager multiDbManager,
                             ManagerProperties properties,
-                            AppAdminService appAdminService) {
+                            AppAdminService appAdminService,
+                            NamespaceRegistry namespaceRegistry) {
         this.redisTemplate = redisTemplate;
         this.multiDbManager = multiDbManager;
         this.properties = properties;
         this.appAdminService = appAdminService;
+        this.namespaceRegistry = namespaceRegistry;
     }
 
     // ── 上下文（namespace / env）切换 ─────────────────────────────────────────
@@ -118,31 +121,29 @@ public class ConfigController {
             String prefix = properties.buildKeyPrefix(namespace, env);
             List<Map<String, Object>> configs = new ArrayList<>();
 
-            multiDbManager.scanEachDb(prefix + "*", (scanDb, fullKey) -> {
-                if (scanDb != db) {
-                    return;
-                }
+            List<String> keys = multiDbManager.scanInDb(db, prefix + "*");
+            for (String fullKey : keys) {
                 // 跳过非 String 类型
-                String keyType = multiDbManager.typeOfKey(scanDb, fullKey);
+                String keyType = multiDbManager.typeOfKey(db, fullKey);
                 if (!"string".equals(keyType)) {
-                    log.debug("跳过非 String 类型 key: DB={}, key={}, type={}", scanDb, fullKey, keyType);
-                    return;
+                    log.debug("跳过非 String 类型 key: DB={}, key={}, type={}", db, fullKey, keyType);
+                    continue;
                 }
-                String rawJson = multiDbManager.getFromDb(scanDb, fullKey);
+                String rawJson = multiDbManager.getFromDb(db, fullKey);
                 ConfigMeta meta;
                 try {
                     meta = ConfigMeta.parse(rawJson);
                 } catch (Exception e) {
-                    log.warn("key [{}] DB={} 非 ConfigMeta 格式，按裸字符串处理", fullKey, scanDb);
+                    log.warn("key [{}] DB={} 非 ConfigMeta 格式，按裸字符串处理", fullKey, db);
                     meta = new ConfigMeta(rawJson, DataType.STRING, "⚠️ 旧格式（非 ConfigMeta）", false);
                 }
-                Map<String, Object> view = buildConfigView(scanDb, fullKey, meta);
+                Map<String, Object> view = buildConfigView(db, fullKey, meta);
                 // 附加前缀 / 短 key 信息
                 view.put("prefix", prefix);
                 String shortKey = fullKey.startsWith(prefix) ? fullKey.substring(prefix.length()) : fullKey;
                 view.put("shortKey", shortKey);
                 configs.add(view);
-            });
+            }
 
             configs.sort(Comparator.comparing(m -> String.valueOf(m.get("shortKey"))));
 
@@ -691,13 +692,7 @@ public class ConfigController {
             if (reEncrypt) {
                 CekManager oldCekManager = getCekManagerForNamespace(db, namespace, env);
                 String prefix = namespace + ":" + (env != null ? env + ":" : "");
-                List<String> encryptedKeys = new ArrayList<>();
-                // 扫描该 namespace+env 前缀下的所有 key
-                multiDbManager.scanEachDb(prefix + "*", (scanDb, fullKey) -> {
-                    if (scanDb == db) {
-                        encryptedKeys.add(fullKey);
-                    }
-                });
+                List<String> encryptedKeys = multiDbManager.scanInDb(db, prefix + "*");
                 for (String fullKey : encryptedKeys) {
                     // 跳过 CEK 自身的 key
                     if (fullKey.contains(":cek:")) {
@@ -856,19 +851,15 @@ public class ConfigController {
                 log.warn("预加载应用准入记录失败，将回退到注册记录所在 DB: {}", ex.getMessage());
             }
 
-            // ① 从注册表读取应用实例（注册记录存在 DB0，但 NavEntry 的 db 取 assignedDb）
+            // ① 从注册表读取应用实例（注册记录存在 DB0，只扫描 DB0）
             // 在线判断：online 字段为 true 且 lastHeartbeat 距今 ≤ 90 秒
             final long nowMs = System.currentTimeMillis();
             final long offlineThresholdMs = 90_000L;
-            // 注册记录统一存在 DB0，只需扫描一次
-            multiDbManager.scanEachDb("config-center:registry:*", (scanDb, fullKey) -> {
-                // 注册记录只在 DB0
-                if (scanDb != 0) {
-                    return;
-                }
-                String rawJson = multiDbManager.getFromDb(scanDb, fullKey);
+            List<String> registryKeys = multiDbManager.scanInDb(0, "config-center:registry:*");
+            for (String fullKey : registryKeys) {
+                String rawJson = multiDbManager.getFromDb(0, fullKey);
                 if (rawJson == null) {
-                    return;
+                    continue;
                 }
                 try {
                     @SuppressWarnings("unchecked")
@@ -877,13 +868,13 @@ public class ConfigController {
                     String ns  = String.valueOf(info.getOrDefault("namespace", ""));
                     String env = String.valueOf(info.getOrDefault("env", ""));
                     if (ns.isEmpty() || env.isEmpty()) {
-                        return;
+                        continue;
                     }
 
                     // 从准入记录取 assignedDb：优先按 namespace:env 精确匹配，回退到 namespace 首条
                     Integer assignedDb = nsEnvAssignedDb.getOrDefault(ns + ":" + env, nsAssignedDb.get(ns));
                     if (assignedDb == null || assignedDb == 0) {
-                        return;
+                        continue;
                     }
 
                     // 判断该实例是否在线：online 字段为 true 且心跳未超时
@@ -914,67 +905,31 @@ public class ConfigController {
                     inst.put("online",        instanceOnline);
                     entry.instances.add(inst);
                 } catch (Exception e) {
-                    log.warn("解析注册记录失败 DB={} key={}: {}", scanDb, fullKey, e.getMessage());
+                    log.warn("解析注册记录失败 key={}: {}", fullKey, e.getMessage());
                 }
-            });
-
-            // ② SCAN 各业务 DB（跳过 DB0）自动发现 namespace: 前缀（离线应用补充）
-            // key 格式固定为两段：namespace:shortKey
-            final Set<String> sysSegments = new HashSet<>(
-                    Arrays.asList("cek", "registry", "lock", "meta", "internal"));
-            // 构建 assignedDb → namespace 的反查表（同一 DB 可能有多个 namespace）
-            Map<Integer, Set<String>> dbToNamespaces = new HashMap<>(16);
-            nsEnvAssignedDb.forEach((nsEnv, aDb) -> {
-                String ns = nsEnv.contains(":") ? nsEnv.substring(0, nsEnv.indexOf(':')) : nsEnv;
-                dbToNamespaces.computeIfAbsent(aDb, k -> new LinkedHashSet<>()).add(ns);
-            });
-
-            for (int db : multiDbManager.getScanDbs()) {
-                // DB0 是系统保留库，不扫描业务 key
-                if (db == 0) {
-                    continue;
-                }
-                final int fdb = db;
-                multiDbManager.scanEachDb("*:*", (scanDb, fullKey) -> {
-                    if (scanDb != fdb) {
-                        return;
-                    }
-                    if (fullKey.startsWith("cek:") || fullKey.startsWith("config-center:")) {
-                        return;
-                    }
-                    int colonIdx = fullKey.indexOf(':');
-                    if (colonIdx < 0) {
-                        return;
-                    }
-                    String ns = fullKey.substring(0, colonIdx);
-                    if (sysSegments.contains(ns)) {
-                        return;
-                    }
-                    // 用 dbToNamespaces 判断该 namespace 是否属于当前 DB
-                    Set<String> nsInDb = dbToNamespaces.get(scanDb);
-                    if (nsInDb == null || !nsInDb.contains(ns)) {
-                        return;
-                    }
-                    // 通过 DB 反查 env
-                    String env = properties.resolveEnvByDb(scanDb);
-                    if (env == null || env.isEmpty()) {
-                        return;
-                    }
-                    String mapKey = scanDb + ":" + ns + ":" + env;
-                    entryMap.computeIfAbsent(mapKey, k -> new NavEntry(scanDb, ns, env));
-                });
             }
 
-            // ③ 统计每个 entry 的配置数量（精准 SCAN 前缀）
+            // ② 从 NamespaceRegistry 补充离线应用（无需 SCAN，直接由 DB0 注册信息驱动）
+            Map<Integer, Set<String>> dbToNamespaces = namespaceRegistry.getDbToNamespaces();
+            for (Map.Entry<Integer, Set<String>> dbEntry : dbToNamespaces.entrySet()) {
+                int currentDb = dbEntry.getKey();
+                if (currentDb == 0) {
+                    continue;
+                }
+                for (String ns : dbEntry.getValue()) {
+                    String env = properties.resolveEnvByDb(currentDb);
+                    if (env == null || env.isEmpty()) {
+                        continue;
+                    }
+                    String mapKey = currentDb + ":" + ns + ":" + env;
+                    entryMap.computeIfAbsent(mapKey, k -> new NavEntry(currentDb, ns, env));
+                }
+            }
+
+            // ③ 统计每个 entry 的配置数量（精准扫描目标 DB）
             for (NavEntry entry : entryMap.values()) {
                 String prefix = properties.buildKeyPrefix(entry.namespace, entry.env);
-                final int[] count = {0};
-                multiDbManager.scanEachDb(prefix + "*", (scanDb, fullKey) -> {
-                    if (scanDb == entry.db) {
-                        count[0]++;
-                    }
-                });
-                entry.configCount = count[0];
+                entry.configCount = multiDbManager.scanInDb(entry.db, prefix + "*").size();
             }
 
             // ④ 按 db 分组，构建导航树（排除 DB0）
@@ -1070,10 +1025,12 @@ public class ConfigController {
         try {
             Map<String, Map<String, Object>> groupMap = new LinkedHashMap<>();
 
-            multiDbManager.scanEachDb("config-center:registry:*", (db, fullKey) -> {
-                String rawJson = multiDbManager.getFromDb(db, fullKey);
+            // 注册记录统一存在 DB0，只需扫描 DB0
+            List<String> registryKeys = multiDbManager.scanInDb(0, "config-center:registry:*");
+            for (String fullKey : registryKeys) {
+                String rawJson = multiDbManager.getFromDb(0, fullKey);
                 if (rawJson == null) {
-                    return;
+                    continue;
                 }
                 try {
                     @SuppressWarnings("unchecked")
@@ -1081,12 +1038,12 @@ public class ConfigController {
                             .readValue(rawJson, Map.class);
                     String env       = String.valueOf(info.getOrDefault("env", ""));
                     String namespace = String.valueOf(info.getOrDefault("namespace", ""));
-                    String groupKey  = db + ":" + env + ":" + namespace;
+                    String groupKey  = "0:" + env + ":" + namespace;
 
                     groupMap.compute(groupKey, (k, existing) -> {
                         if (existing == null) {
                             Map<String, Object> group = new LinkedHashMap<>();
-                            group.put("db", db);
+                            group.put("db", 0);
                             group.put("env", env);
                             group.put("namespace", namespace);
                             group.put("instanceCount", 1);
@@ -1110,9 +1067,9 @@ public class ConfigController {
                         }
                     });
                 } catch (Exception e) {
-                    log.warn("解析注册记录失败，DB={}, key={}: {}", db, fullKey, e.getMessage());
+                    log.warn("解析注册记录失败，key={}: {}", fullKey, e.getMessage());
                 }
-            });
+            }
 
             List<Map<String, Object>> result = new ArrayList<>(groupMap.values());
             result.sort(Comparator

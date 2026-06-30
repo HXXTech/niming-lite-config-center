@@ -73,6 +73,33 @@ public class MultiDbRedisManager {
     }
 
     /**
+     * 在指定 DB 中执行 SCAN，返回匹配的 key 列表。
+     * <p>
+     * 与 {@link #scanEachDb} 不同，本方法仅扫描单个 DB，适用于已知目标 DB 的场景。
+     * 运行时所有端点应优先使用本方法，避免全量遍历。
+     *
+     * @param db      目标 Redis DB 编号
+     * @param pattern SCAN 匹配模式，例如 {@code "myapp:*"}
+     * @return 匹配的 key 列表（可能为空）
+     */
+    public List<String> scanInDb(int db, String pattern) {
+        ScanOptions options = ScanOptions.scanOptions().match(pattern).count(200).build();
+        List<String> keys = new ArrayList<>();
+        redisTemplate.execute((org.springframework.data.redis.core.RedisCallback<Void>) connection -> {
+            connection.select(db);
+            try (Cursor<byte[]> cursor = connection.scan(options)) {
+                while (cursor.hasNext()) {
+                    keys.add(new String(cursor.next()));
+                }
+            } catch (Exception e) {
+                throw new RuntimeException("SCAN DB " + db + " 失败: " + e.getMessage(), e);
+            }
+            return null;
+        });
+        return keys;
+    }
+
+    /**
      * 返回指定 DB 中 key 的 Redis 数据类型（"string" / "hash" / "list" / "set" / "zset" / "none"）。
      */
     public String typeOfKey(int db, String key) {

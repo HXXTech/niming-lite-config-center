@@ -103,6 +103,26 @@ public class RedisConfig {
                 properties.getNamespaceRootKeyDir(), properties);
     }
 
+    // ── Namespace 注册表（DB0 驱动）───────────────────────────────────────────
+
+    @Bean
+    public NamespaceRegistry namespaceRegistry(AppAdminService appAdminService) {
+        NamespaceRegistry registry = new NamespaceRegistry(appAdminService);
+        registry.refresh();
+        appAdminService.setNamespaceRegistry(registry);
+        return registry;
+    }
+
+    @Bean
+    public StartupNamespaceDiscovery startupNamespaceDiscovery(
+            MultiDbRedisManager multiDbRedisManager,
+            NamespaceRegistry namespaceRegistry) {
+        StartupNamespaceDiscovery discovery = new StartupNamespaceDiscovery(
+                multiDbRedisManager, namespaceRegistry);
+        discovery.discover();
+        return discovery;
+    }
+
     // ── 私有工厂构建方法 ──────────────────────────────────────────────────────
 
     /**
