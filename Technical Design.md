@@ -455,7 +455,7 @@ ManagerApplication（端口 8081）
     │       ├─ redisHost / redisPort / redisPassword
     │       ├─ redisMode（standalone/sentinel，默认 standalone）
     │       ├─ sentinelMaster / sentinelNodes（哨兵模式专用）
-    │       ├─ namespaceKeyDir（密钥目录，按 {namespace}-{env}-root.key 命名规则存放）
+    │       ├─ namespaceRootKeyDir（密钥目录，按 {namespace}-{env}-root.key 命名规则存放）
     │       ├─ envDbMapping（Map<String,List<Integer>>，env→DB 列表映射，默认 prod→[1,2]/staging→[3]/test→[4,5]/dev→[6]）
     │       └─ resolveEnvByDb(int db)（遍历 envDbMapping 反查 env，找不到返回全局 env 兜底）
     │
@@ -667,12 +667,12 @@ java \
   --niming.lite.config.center.redis-username=${CONFIG_CENTER_REDIS_USERNAME} \
   --niming.lite.config.center.namespace=default \
   --niming.lite.config.center.env=prod \
-  --niming.lite.config.center.namespace-key-dir=/secure/keys
+  --niming.lite.config.center.namespace-root-key-dir=/secure/keys
 ```
 
 > `redis-username` 为可选参数，仅在 Redis 服务端启用了 ACL 多用户认证时需要配置。
 
-管理端使用 `namespace-key-dir` 指定密钥目录，目录下按 `{namespace}-{env}-root.key` 命名规则存放各应用的密钥文件，env 由 `resolveEnvByDb` 从 `env-db-mapping` 反查得到。
+管理端使用 `namespace-root-key-dir` 指定密钥目录，目录下按 `{namespace}-{env}-root.key` 命名规则存放各应用的密钥文件，env 由 `resolveEnvByDb` 从 `env-db-mapping` 反查得到。
 
 ### 9.9 单机模式 DB→env 反查机制（resolveEnvByDb）
 

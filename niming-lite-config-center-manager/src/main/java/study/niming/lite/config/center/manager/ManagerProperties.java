@@ -83,7 +83,7 @@ public class ManagerProperties {
      * <p>
      * 示例配置：
      * <pre>
-     * niming.lite.config.center.namespace-key-dir: /secure/keys
+     * niming.lite.config.center.namespace-root-key-dir: /secure/keys
      * </pre>
      * 对应目录结构：
      * <pre>
@@ -93,7 +93,7 @@ public class ManagerProperties {
      *   order-service-prod-root.key
      * </pre>
      */
-    private String namespaceKeyDir = "keys/";
+    private String namespaceRootKeyDir = "keys/";
 
     public static class Cek {
         private int currentVersion = 1;
@@ -150,8 +150,8 @@ public class ManagerProperties {
         return namespace + ":";
     }
 
-    public String getNamespaceKeyDir() { return namespaceKeyDir; }
-    public void setNamespaceKeyDir(String namespaceKeyDir) { this.namespaceKeyDir = namespaceKeyDir; }
+    public String getNamespaceRootKeyDir() { return namespaceRootKeyDir; }
+    public void setNamespaceRootKeyDir(String namespaceRootKeyDir) { this.namespaceRootKeyDir = namespaceRootKeyDir; }
 
     public Map<String, List<Integer>> getEnvDbMapping() { return envDbMapping; }
     public void setEnvDbMapping(Map<String, List<Integer>> envDbMapping) { this.envDbMapping = envDbMapping; }
@@ -190,21 +190,21 @@ public class ManagerProperties {
     /**
      * 解析指定 namespace + env 对应的 rootkey 文件路径。
      * <p>
-     * 仅支持当前命名规则：{@code {namespaceKeyDir}/{namespace}-{env}-root.key}。
-     * 文件不存在或 {@link #namespaceKeyDir} 未配置时返回 null。
+     * 仅支持当前命名规则：{@code {namespaceRootKeyDir}/{namespace}-{env}-root.key}。
+     * 文件不存在或 {@link #namespaceRootKeyDir} 未配置时返回 null。
      *
      * @param namespace 目标 namespace
      * @param env       目标环境（如 prod、staging）
      * @return rootkey 文件绝对路径；不存在时返回 null
      */
     public String resolveRootKeyPath(String namespace, String env) {
-        if (namespaceKeyDir == null || namespaceKeyDir.trim().isEmpty()) {
+        if (namespaceRootKeyDir == null || namespaceRootKeyDir.trim().isEmpty()) {
             return null;
         }
         if (namespace == null || namespace.trim().isEmpty() || env == null || env.trim().isEmpty()) {
             return null;
         }
-        java.nio.file.Path envKey = java.nio.file.Paths.get(namespaceKeyDir.trim(), namespace + "-" + env.trim() + "-root.key");
+        java.nio.file.Path envKey = java.nio.file.Paths.get(namespaceRootKeyDir.trim(), namespace + "-" + env.trim() + "-root.key");
         return java.nio.file.Files.exists(envKey) ? envKey.toString() : null;
     }
 

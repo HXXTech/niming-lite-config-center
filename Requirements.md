@@ -274,7 +274,7 @@
 **US-32 应用注册文件上传模式**
 作为运维人员，我希望在注册应用时可以直接上传 root.key 文件，而不是先用 Base64 编码再粘贴，这样操作更直观，也避免 Base64 转换出错。
 
-验收标准：管理后台「应用管理」Tab 通过文件选择器上传 `root.key` 文件；后端 `POST /api/admin/app/register-upload`（multipart/form-data）接口接收 `namespace`、`env`、`assignedDb`、`rootKeyFile`（二进制文件）、`remark` 字段；文件字节直接写入 `{namespace-key-dir}/{namespace}-{env}-root.key`，不经过 Base64 中转；准入记录以 `env` 条目数组格式写入 DB0。
+验收标准：管理后台「应用管理」Tab 通过文件选择器上传 `root.key` 文件；后端 `POST /api/admin/app/register-upload`（multipart/form-data）接口接收 `namespace`、`env`、`assignedDb`、`rootKeyFile`（二进制文件）、`remark` 字段；文件字节直接写入 `{namespace-root-key-dir}/{namespace}-{env}-root.key`，不经过 Base64 中转；准入记录以 `env` 条目数组格式写入 DB0。
 
 **US-33 管理端 env-db-mapping 配置**
 作为运维人员，我希望管理端能正确识别各 DB 对应的环境，这样在查看或操作跨 DB 的加密配置时，管理端能自动找到正确的 root.key 文件，不需要手动指定 env。

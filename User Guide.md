@@ -667,10 +667,10 @@ java -jar niming-lite-config-center-manager-1.0.0.jar \
      --niming.lite.config.center.redis-port=6379 \
      --niming.lite.config.center.namespace=default \
      --niming.lite.config.center.env=prod \
-     --niming.lite.config.center.namespace-key-dir=/secure/keys
+     --niming.lite.config.center.namespace-root-key-dir=/secure/keys
 ```
 
-> **重要**：管理端使用 `namespace-key-dir` 指定密钥目录，目录下按 `{namespace}-{env}-root.key` 命名规则存放各应用的密钥文件。
+> **重要**：管理端使用 `namespace-root-key-dir` 指定密钥目录，目录下按 `{namespace}-{env}-root.key` 命名规则存放各应用的密钥文件。
 
 启动后访问 [http://localhost:8081](http://localhost:8081) 打开管理界面。
 
@@ -693,7 +693,7 @@ niming:
         namespace: default
         env: prod
         # 密钥目录：管理端按 {namespace}-{env}-root.key 在此目录下查找密钥文件
-        namespace-key-dir: /secure/keys
+        namespace-root-key-dir: /secure/keys
         # 各环境对应的 Redis DB 列表（管理端内部使用）。
         # 管理端在注册新应用时，根据此映射为应用分配 assignedDb，并将准入记录
         # 写入 Redis DB0（Key: config-center:app:{namespace}）。
@@ -1055,7 +1055,7 @@ A：确认 `@EagerValue` 字段所在类与 Spring Boot 主类在同一包或子
 
 **Q：加密配置解密失败**
 
-A：检查以下几点：① 管理端 `namespace-key-dir` 是否已配置，目录下是否存在 `{namespace}-{env}-root.key` 文件；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 `env` 的 `assignedDb` 是否正确，DB 分配错误会导致管理端在错误的 DB 下查找配置；③ `niming.lite.config.center.cek.current-version` 是否与 Redis 中的 CEK 版本一致。管理后台支持 `decryptWithFallback`，会自动尝试当前版本及前两个旧版本 CEK，若仍失败则说明 CEK 本身已损坏，需重新生成 CEK 并重新加密配置。
+A：检查以下几点：① 管理端 `namespace-root-key-dir` 是否已配置，目录下是否存在 `{namespace}-{env}-root.key` 文件；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 `env` 的 `assignedDb` 是否正确，DB 分配错误会导致管理端在错误的 DB 下查找配置；③ `niming.lite.config.center.cek.current-version` 是否与 Redis 中的 CEK 版本一致。管理后台支持 `decryptWithFallback`，会自动尝试当前版本及前两个旧版本 CEK，若仍失败则说明 CEK 本身已损坏，需重新生成 CEK 并重新加密配置。
 
 **Q：管理后台显示应用始终离线**
 
@@ -1063,7 +1063,7 @@ A：在线判断需要同时满足两个条件：注册记录中 `online` 字段
 
 **Q：管理端加密/解密接口返回「根密钥文件不存在」**
 
-A：管理端使用 `namespace-key-dir` + `{namespace}-{env}-root.key` 命名规则定位密钥文件。请检查：① 管理端 `application.yml` 中 `namespace-key-dir` 是否已配置且目录存在；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 `env` 的 `assignedDb` 是否正确，DB 分配错误会导致管理端用错误的 `env` 拼接文件名；③ keys 目录下是否存在 `{namespace}-{env}-root.key` 文件（如 `mail-box-dev-root.key`）。
+A：管理端使用 `namespace-root-key-dir` + `{namespace}-{env}-root.key` 命名规则定位密钥文件。请检查：① 管理端 `application.yml` 中 `namespace-root-key-dir` 是否已配置且目录存在；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 `env` 的 `assignedDb` 是否正确，DB 分配错误会导致管理端用错误的 `env` 拼接文件名；③ keys 目录下是否存在 `{namespace}-{env}-root.key` 文件（如 `mail-box-dev-root.key`）。
 
 **Q：保存 JSON 类型配置时报错**
 

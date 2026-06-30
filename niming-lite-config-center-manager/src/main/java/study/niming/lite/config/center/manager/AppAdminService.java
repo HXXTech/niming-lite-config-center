@@ -36,7 +36,7 @@ import java.util.*;
  * <b>DB 分配规则</b>：每个 env 独立分配 DB，assignedDb 必须属于该 env 在 env-db-mapping 中的列表。
  * <p>
  * <b>root.key 存储规则</b>：注册时每个 env 对应一个本地文件，命名为
- * {@code {namespace}-{env}-root.key}，存放在 {@code namespaceKeyDir} 目录下。
+ * {@code {namespace}-{env}-root.key}，存放在 {@code namespaceRootKeyDir} 目录下。
  * rootKeyContent 不写入 Redis，仅落本地磁盘。
  * <p>
  * <b>唯一性规则</b>：同一 namespace 在同一 env 下不可重复注册（active 状态）。
@@ -51,18 +51,18 @@ public class AppAdminService {
 
     private final StringRedisTemplate systemRedisTemplate;
     private final ObjectMapper objectMapper;
-    /** namespace 根密钥文件存放目录，由 ManagerProperties.namespaceKeyDir 注入 */
-    private final String namespaceKeyDir;
+    /** namespace 根密钥文件存放目录，由 ManagerProperties.namespaceRootKeyDir 注入 */
+    private final String namespaceRootKeyDir;
     /** 管理端配置属性，用于查询 env 的可用 DB 列表 */
     private final ManagerProperties managerProperties;
 
     public AppAdminService(StringRedisTemplate systemRedisTemplate,
                            ObjectMapper objectMapper,
-                           String namespaceKeyDir,
+                           String namespaceRootKeyDir,
                            ManagerProperties managerProperties) {
         this.systemRedisTemplate = systemRedisTemplate;
         this.objectMapper = objectMapper;
-        this.namespaceKeyDir = (namespaceKeyDir != null) ? namespaceKeyDir.trim() : "";
+        this.namespaceRootKeyDir = (namespaceRootKeyDir != null) ? namespaceRootKeyDir.trim() : "";
         this.managerProperties = managerProperties;
     }
 
@@ -237,9 +237,9 @@ public class AppAdminService {
      */
     private Map<String, Object> doRegisterApp(String namespace, Map<String, Integer> envDbMap,
                                               byte[] keyBytes, String remark) {
-        if (namespaceKeyDir.isEmpty()) {
-            return fail("管理端未配置 namespace-key-dir，无法保存 root.key 文件。"
-                    + "请在 application.yml 中设置 niming.lite.config.center.namespace-key-dir");
+        if (namespaceRootKeyDir.isEmpty()) {
+            return fail("管理端未配置 namespace-root-key-dir，无法保存 root.key 文件。"
+                    + "请在 application.yml 中设置 niming.lite.config.center.namespace-root-key-dir");
         }
 
         List<String> allowedEnvs = new ArrayList<>(envDbMap.keySet());
@@ -361,13 +361,13 @@ public class AppAdminService {
 
     /**
      * 将原始字节直接写入本地文件，每个 env 对应一个文件。
-     * 文件命名：{@code {namespaceKeyDir}/{namespace}-{env}-root.key}
+     * 文件命名：{@code {namespaceRootKeyDir}/{namespace}-{env}-root.key}
      *
      * @return 已写入的文件绝对路径列表
      */
     private List<String> writeRootKeyFileBytes(String namespace, List<String> envs, byte[] keyBytes)
             throws IOException {
-        Path dir = Paths.get(namespaceKeyDir);
+        Path dir = Paths.get(namespaceRootKeyDir);
         if (!Files.exists(dir)) {
             Files.createDirectories(dir);
         }
@@ -562,8 +562,8 @@ public class AppAdminService {
                 String env = String.valueOf(entry.getOrDefault("env", ""));
                 // 检查本地 root.key 文件是否存在
                 boolean hasFile = false;
-                if (!namespaceKeyDir.isEmpty() && !ns.isEmpty() && !env.isEmpty()) {
-                    hasFile = Files.exists(Paths.get(namespaceKeyDir, ns + "-" + env + "-root.key"));
+                if (!namespaceRootKeyDir.isEmpty() && !ns.isEmpty() && !env.isEmpty()) {
+                    hasFile = Files.exists(Paths.get(namespaceRootKeyDir, ns + "-" + env + "-root.key"));
                 }
                 view.put("hasRootKey", hasFile);
                 result.add(view);
@@ -600,8 +600,8 @@ public class AppAdminService {
         result.put("namespace", namespace);
         // 从本地文件读取 rootKeyContent
         String targetEnv = String.valueOf(matched.getOrDefault("env", ""));
-        if (!namespaceKeyDir.isEmpty() && !targetEnv.isEmpty()) {
-            Path keyFile = Paths.get(namespaceKeyDir, namespace + "-" + targetEnv + "-root.key");
+        if (!namespaceRootKeyDir.isEmpty() && !targetEnv.isEmpty()) {
+            Path keyFile = Paths.get(namespaceRootKeyDir, namespace + "-" + targetEnv + "-root.key");
             if (Files.exists(keyFile)) {
                 try {
                     String content = new String(Files.readAllBytes(keyFile), StandardCharsets.UTF_8).trim();

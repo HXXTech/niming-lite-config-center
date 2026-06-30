@@ -38,7 +38,7 @@ niming:
         #   /secure/keys/mail-box-prod-root.key
         #   /secure/keys/mail-box-staging-root.key
         #   /secure/keys/order-service-test-root.key
-        namespace-key-dir: "keys/"
+        namespace-root-key-dir: "keys/"
         # 各环境对应的 Redis DB 编号列表（一对多）。
         # 一个 env 可对应多个 DB，一个 DB 只能属于一个 env。
         # 注册应用时从该 env 的可用 DB 列表中选择一个分配给应用。
