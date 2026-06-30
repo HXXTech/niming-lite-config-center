@@ -7,6 +7,7 @@ import org.springframework.data.redis.connection.MessageListener;
 import org.springframework.data.redis.listener.PatternTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import study.niming.lite.config.center.autoconfigure.ConfigCenterProperties;
+import study.niming.lite.config.center.common.Constants;
 
 import java.nio.charset.StandardCharsets;
 
@@ -33,8 +34,6 @@ import java.nio.charset.StandardCharsets;
 public class RedisKeyListener implements MessageListener {
 
     private static final Logger log = LoggerFactory.getLogger(RedisKeyListener.class);
-
-    private static final String CEK_KEY_PREFIX = "cek:";
 
     private final ConfigRefresher configRefresher;
     private final ConfigCenterProperties properties;
@@ -93,7 +92,7 @@ public class RedisKeyListener implements MessageListener {
             String configKey = fullKey.substring(keyPrefix.length());
 
             // 忽略 CEK 相关 Key 的变更通知
-            if (configKey.startsWith(CEK_KEY_PREFIX)) {
+            if (configKey.startsWith(Constants.CEK_REDIS_KEY_PREFIX)) {
                 return;
             }
 

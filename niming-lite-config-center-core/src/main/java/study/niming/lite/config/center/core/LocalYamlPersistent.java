@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.Yaml;
 import study.niming.lite.config.center.api.ConfigPersistent;
+import study.niming.lite.config.center.common.Constants;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -41,8 +42,6 @@ public class LocalYamlPersistent implements ConfigPersistent {
 
     private static final Logger log = LoggerFactory.getLogger(LocalYamlPersistent.class);
 
-    private static final String PLAIN_FILE  = "config-plain.yml";
-    private static final String SECURE_FILE = "config-secure.yml";
     private static final int ORDER = 100;
 
     private final Path cacheDir;
@@ -73,18 +72,18 @@ public class LocalYamlPersistent implements ConfigPersistent {
     @Override
     public String load(String namespace, String key) {
         // 先尝试加密缓存，再尝试明文缓存
-        String value = loadFromFile(SECURE_FILE, namespace, key);
+        String value = loadFromFile(Constants.SECURE_CACHE_FILE_NAME, namespace, key);
         if (value != null) {
             return value;
         }
-        return loadFromFile(PLAIN_FILE, namespace, key);
+        return loadFromFile(Constants.PLAIN_CACHE_FILE_NAME, namespace, key);
     }
 
     @Override
     public void save(String namespace, String key, String value) {
         // 根据值是否为密文格式决定存入哪个文件
         String fileName = study.niming.lite.config.center.security.AesSecureTool.isCipherText(value)
-                ? SECURE_FILE : PLAIN_FILE;
+                ? Constants.SECURE_CACHE_FILE_NAME : Constants.PLAIN_CACHE_FILE_NAME;
         saveToFile(fileName, namespace, key, value);
     }
 
@@ -101,8 +100,8 @@ public class LocalYamlPersistent implements ConfigPersistent {
 
     @Override
     public void delete(String namespace, String key) {
-        deleteFromFile(PLAIN_FILE, namespace, key);
-        deleteFromFile(SECURE_FILE, namespace, key);
+        deleteFromFile(Constants.PLAIN_CACHE_FILE_NAME, namespace, key);
+        deleteFromFile(Constants.SECURE_CACHE_FILE_NAME, namespace, key);
     }
 
     @Override

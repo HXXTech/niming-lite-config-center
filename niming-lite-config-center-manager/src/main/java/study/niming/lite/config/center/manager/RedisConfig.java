@@ -100,7 +100,7 @@ public class RedisConfig {
     public AppAdminService appAdminService(
             @Qualifier("managerSystemRedisTemplate") StringRedisTemplate managerSystemRedisTemplate) {
         return new AppAdminService(managerSystemRedisTemplate, new ObjectMapper(),
-                properties.getRootKeyDir(), properties);
+                properties.getNamespaceKeyDir(), properties);
     }
 
     // ── 私有工厂构建方法 ──────────────────────────────────────────────────────

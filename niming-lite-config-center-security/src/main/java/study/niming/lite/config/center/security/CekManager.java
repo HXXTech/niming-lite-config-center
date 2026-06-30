@@ -2,6 +2,7 @@ package study.niming.lite.config.center.security;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import study.niming.lite.config.center.common.Constants;
 
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -34,11 +35,7 @@ public class CekManager {
 
     private static final Logger log = LoggerFactory.getLogger(CekManager.class);
 
-    private static final String CEK_KEY_PREFIX = "cek:";
     private static final int CEK_LENGTH = 32;
-
-    /** 最大回退版本数，轮换时最多兼容前2个版本 */
-    private static final int MAX_FALLBACK_VERSIONS = 2;
 
     /** 根密钥短时缓存有效期（ms），到期后重新从文件加载 */
     private static final long ROOT_KEY_CACHE_TTL_MS = 5 * 60 * 1000L;
@@ -176,7 +173,7 @@ public class CekManager {
         }
 
         // 尝试旧版本（过渡期兼容，最多回退 2 个版本）
-        for (int v = currentVersion - 1; v >= Math.max(1, currentVersion - MAX_FALLBACK_VERSIONS); v--) {
+        for (int v = currentVersion - 1; v >= Math.max(1, currentVersion - Constants.CEK_MAX_FALLBACK_VERSION_COUNT); v--) {
             byte[] oldCek = null;
             try {
                 oldCek = getCek(v);
@@ -364,6 +361,6 @@ public class CekManager {
     }
 
     private String buildCekKey(int version) {
-        return namespace + ":" + CEK_KEY_PREFIX + version;
+        return namespace + ":" + Constants.CEK_REDIS_KEY_PREFIX + version;
     }
 }

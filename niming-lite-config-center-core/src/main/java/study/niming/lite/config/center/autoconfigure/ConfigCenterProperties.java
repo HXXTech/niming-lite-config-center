@@ -110,6 +110,16 @@ public class ConfigCenterProperties {
      */
     private int eagerTimeoutMs = 5000;
 
+    /**
+     * 本地降级缓存目录的绝对路径。
+     * <p>
+     * 为 null 或空时使用默认值 {@code {user.home}/.niming-lite-config-center/cache}。
+     * <pre>
+     * niming.lite.config.center.local-cache-dir: /data/config-cache
+     * </pre>
+     */
+    private String localCacheDir;
+
     // ── 应用注册 ────────────────────────────────────────────
 
     private Registry registry = new Registry();
@@ -235,6 +245,9 @@ public class ConfigCenterProperties {
 
     public int getEagerTimeoutMs() { return eagerTimeoutMs; }
     public void setEagerTimeoutMs(int eagerTimeoutMs) { this.eagerTimeoutMs = eagerTimeoutMs; }
+
+    public String getLocalCacheDir() { return localCacheDir; }
+    public void setLocalCacheDir(String localCacheDir) { this.localCacheDir = localCacheDir; }
 
     public Cek getCek() { return cek; }
     public void setCek(Cek cek) { this.cek = cek; }

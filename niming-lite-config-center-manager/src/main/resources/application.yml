@@ -31,14 +31,14 @@ niming:
         env: prod
         cek:
           current-version: 1
-        # 应用 rootkey 存储目录。
+        # 各 namespace 根密钥文件存储目录。
         # 支持相对路径；若使用 start.sh 启动，则相对路径会相对于 start.sh 所在目录解析。
         # manager 启动本身不依赖某个全局 rootkey，只会在该目录下按应用/环境读写 rootkey 文件。
         # 目录结构示例：
         #   /secure/keys/mail-box-prod-root.key
         #   /secure/keys/mail-box-staging-root.key
         #   /secure/keys/order-service-test-root.key
-        root-key-dir: "keys/"
+        namespace-key-dir: "keys/"
         # 各环境对应的 Redis DB 编号列表（一对多）。
         # 一个 env 可对应多个 DB，一个 DB 只能属于一个 env。
         # 注册应用时从该 env 的可用 DB 列表中选择一个分配给应用。

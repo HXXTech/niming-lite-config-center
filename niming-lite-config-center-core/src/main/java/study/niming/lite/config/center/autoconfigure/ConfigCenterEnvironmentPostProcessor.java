@@ -11,6 +11,7 @@ import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.MutablePropertySources;
 import study.niming.lite.config.center.annotation.EagerValue;
 import study.niming.lite.config.center.common.ConfigMeta;
+import study.niming.lite.config.center.common.Constants;
 import study.niming.lite.config.center.security.AesSecureTool;
 
 import java.io.IOException;
@@ -47,13 +48,9 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
 
     public static final String PROPERTY_SOURCE_NAME = "configCenterEagerProperties";
 
-    private static final String PLAIN_FILE  = "config-plain.yml";
-    private static final String SECURE_FILE = "config-secure.yml";
-
     private static final int DEFAULT_EAGER_TIMEOUT_MS = 5000;
 
     private static final String FALSE_STRING = "false";
-    private static final String COMMA = ",";
     private static final String SYSTEM_ENVIRONMENT = "systemEnvironment";
     private static final String PROTOCOL_NESTED = "nested";
     private static final String PROTOCOL_NESTED_COLON = "nested:";
@@ -64,12 +61,10 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
     private static final String JSON_ARRAY_START = "[";
     private static final String STAR = "*";
     private static final String CRLF = "\r\n";
-    private static final String CEK_KEY_PREFIX = "cek:";
 
     /** 负号字符，用于解析 JSON 负数 */
     private static final char CHAR_MINUS = '-';
     private static final String RESP_GET_ERROR_PREFIX = "Redis GET 错误: ";
-    private static final int CEK_MAX_FALLBACK_VERSIONS = 2;
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment,
@@ -91,7 +86,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
 
         String eagerKeysConfig = environment.getProperty("niming.lite.config.center.eager-keys", "");
         if (!eagerKeysConfig.trim().isEmpty()) {
-            for (String entry : eagerKeysConfig.split(COMMA)) {
+            for (String entry : eagerKeysConfig.split(",")) {
                 entry = entry.trim();
                 if (entry.isEmpty()) {
                     continue;
@@ -336,8 +331,8 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 log.warn("EagerValue 加载：Redis 连接失败，将降级到本地缓存。原因: {}", e.getMessage());
             }
 
-            Map<String, String> localPlain  = loadLocalYaml(cfg.cacheDir, PLAIN_FILE,  cfg.namespace);
-            Map<String, String> localSecure = loadLocalYaml(cfg.cacheDir, SECURE_FILE, cfg.namespace);
+            Map<String, String> localPlain  = loadLocalYaml(cfg.cacheDir, Constants.PLAIN_CACHE_FILE_NAME,  cfg.namespace);
+            Map<String, String> localSecure = loadLocalYaml(cfg.cacheDir, Constants.SECURE_CACHE_FILE_NAME, cfg.namespace);
 
             loadEagerKeyValues(cfg, eagerKeys, localPlain, localSecure, rawRedis, rawCekDecryptor, result);
 
@@ -702,7 +697,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
          */
         String decrypt(String cipherText) throws Exception {
             // 优先尝试当前版本
-            for (int v = currentVersion; v >= Math.max(1, currentVersion - CEK_MAX_FALLBACK_VERSIONS); v--) {
+            for (int v = currentVersion; v >= Math.max(1, currentVersion - Constants.CEK_MAX_FALLBACK_VERSION_COUNT); v--) {
                 byte[] cek = null;
                 try {
                     cek = getCek(v);
@@ -724,7 +719,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 }
             }
             throw new IllegalStateException(
-                    "所有版本 CEK（当前版本=" + currentVersion + "，最多回退 " + CEK_MAX_FALLBACK_VERSIONS + " 个版本）均无法解密该配置，" +
+                    "所有版本 CEK（当前版本=" + currentVersion + "，最多回退 " + Constants.CEK_MAX_FALLBACK_VERSION_COUNT + " 个版本）均无法解密该配置，" +
                     "请检查密文是否损坏或 CEK 是否已轮换");
         }
 
@@ -738,7 +733,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 return cached;
             }
 
-            String storeKey = namespace + ":" + CEK_KEY_PREFIX + version;
+            String storeKey = namespace + ":" + Constants.CEK_REDIS_KEY_PREFIX + version;
             String cekCipherText = rawRedis.get(storeKey);
             if (cekCipherText == null) {
                 log.warn("EagerValue：CEK 版本 {} 在 Redis 中不存在，Key={}", version, storeKey);
@@ -854,8 +849,8 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             cfg.eagerTimeoutMs = Integer.parseInt(
                                     env.getProperty("niming.lite.config.center.eager-timeout-ms",
                                         String.valueOf(DEFAULT_EAGER_TIMEOUT_MS)));
-            cfg.cacheDir      = env.getProperty("user.home",
-                                    System.getProperty("user.home")) + "/.niming-lite-config-center/cache";
+            cfg.cacheDir      = env.getProperty("niming.lite.config.center.local-cache-dir",
+                                    Constants.getDefaultLocalCacheDir());
 
             // DB 编号由管理端集中维护：连 DB0 读准入记录（config-center:app:{namespace}），
             // 解析当前 env 对应的 assignedDb；解析失败则快速失败，应用无法启动。

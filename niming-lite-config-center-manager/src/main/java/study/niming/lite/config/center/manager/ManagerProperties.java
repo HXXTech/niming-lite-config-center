@@ -76,14 +76,14 @@ public class ManagerProperties {
     private Cek cek = new Cek();
 
     /**
-     * 应用 rootkey 存储目录。
+     * 按 namespace 存放密钥文件的目录。
      * <p>
-     * manager 仅在该目录下按 namespace+env 读写 rootkey 文件，
-     * 命名规则为 {@code {namespace}-{env}-root.key}（如 {@code mail-box-prod-root.key}）。
+     * 管理端在该目录下按 {@code {namespace}-{env}-root.key} 命名规则读写各应用的密钥文件。
+     * 支持绝对路径和相对路径（相对路径相对于 start.sh 所在目录或 JVM 工作目录）。
      * <p>
      * 示例配置：
      * <pre>
-     * niming.lite.config.center.root-key-dir: /secure/keys
+     * niming.lite.config.center.namespace-key-dir: /secure/keys
      * </pre>
      * 对应目录结构：
      * <pre>
@@ -93,7 +93,7 @@ public class ManagerProperties {
      *   order-service-prod-root.key
      * </pre>
      */
-    private String rootKeyDir = "";
+    private String namespaceKeyDir = "keys/";
 
     public static class Cek {
         private int currentVersion = 1;
@@ -150,8 +150,8 @@ public class ManagerProperties {
         return namespace + ":";
     }
 
-    public String getRootKeyDir() { return rootKeyDir; }
-    public void setRootKeyDir(String rootKeyDir) { this.rootKeyDir = rootKeyDir; }
+    public String getNamespaceKeyDir() { return namespaceKeyDir; }
+    public void setNamespaceKeyDir(String namespaceKeyDir) { this.namespaceKeyDir = namespaceKeyDir; }
 
     public Map<String, List<Integer>> getEnvDbMapping() { return envDbMapping; }
     public void setEnvDbMapping(Map<String, List<Integer>> envDbMapping) { this.envDbMapping = envDbMapping; }
@@ -190,21 +190,21 @@ public class ManagerProperties {
     /**
      * 解析指定 namespace + env 对应的 rootkey 文件路径。
      * <p>
-     * 仅支持当前命名规则：{@code {rootKeyDir}/{namespace}-{env}-root.key}。
-     * 文件不存在或 {@link #rootKeyDir} 未配置时返回 null。
+     * 仅支持当前命名规则：{@code {namespaceKeyDir}/{namespace}-{env}-root.key}。
+     * 文件不存在或 {@link #namespaceKeyDir} 未配置时返回 null。
      *
      * @param namespace 目标 namespace
      * @param env       目标环境（如 prod、staging）
      * @return rootkey 文件绝对路径；不存在时返回 null
      */
     public String resolveRootKeyPath(String namespace, String env) {
-        if (rootKeyDir == null || rootKeyDir.trim().isEmpty()) {
+        if (namespaceKeyDir == null || namespaceKeyDir.trim().isEmpty()) {
             return null;
         }
         if (namespace == null || namespace.trim().isEmpty() || env == null || env.trim().isEmpty()) {
             return null;
         }
-        java.nio.file.Path envKey = java.nio.file.Paths.get(rootKeyDir.trim(), namespace + "-" + env.trim() + "-root.key");
+        java.nio.file.Path envKey = java.nio.file.Paths.get(namespaceKeyDir.trim(), namespace + "-" + env.trim() + "-root.key");
         return java.nio.file.Files.exists(envKey) ? envKey.toString() : null;
     }
 

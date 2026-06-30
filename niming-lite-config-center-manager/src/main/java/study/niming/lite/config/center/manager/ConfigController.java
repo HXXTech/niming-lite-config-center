@@ -1533,12 +1533,12 @@ public class ConfigController {
             namespace = namespace.trim();
             env = env.trim();
 
-            String rootKeyDir = properties.getRootKeyDir();
-            if (rootKeyDir == null || rootKeyDir.trim().isEmpty()) {
-                return error("管理端未配置 root-key-dir，无法导出 root.key 文件");
+            String namespaceKeyDir = properties.getNamespaceKeyDir();
+            if (namespaceKeyDir == null || namespaceKeyDir.trim().isEmpty()) {
+                return error("管理端未配置 namespace-key-dir，无法导出 root.key 文件");
             }
 
-            java.nio.file.Path keyFile = java.nio.file.Paths.get(rootKeyDir.trim(),
+            java.nio.file.Path keyFile = java.nio.file.Paths.get(namespaceKeyDir.trim(),
                     namespace + "-" + env + "-root.key");
             if (!java.nio.file.Files.exists(keyFile)) {
                 return error("root.key 文件不存在: " + keyFile.toAbsolutePath());

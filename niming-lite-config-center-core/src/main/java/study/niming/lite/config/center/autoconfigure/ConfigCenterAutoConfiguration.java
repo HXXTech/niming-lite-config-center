@@ -24,6 +24,7 @@ import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import study.niming.lite.config.center.api.ConfigContext;
+import study.niming.lite.config.center.common.Constants;
 import study.niming.lite.config.center.core.ConfigContextImpl;
 import study.niming.lite.config.center.api.ConfigPersistent;
 import study.niming.lite.config.center.core.*;
@@ -59,7 +60,6 @@ public class ConfigCenterAutoConfiguration
 
     private static final String REDIS_MODE_SENTINEL = "sentinel";
     private static final String STATUS_DISABLED = "disabled";
-    private static final String COMMA = ",";
     private static final String NULL_STRING = "null";
 
     /**
@@ -315,7 +315,7 @@ public class ConfigCenterAutoConfiguration
         if (password != null && !password.isEmpty()) {
             config.setPassword(password);
         }
-        for (String node : sentinelNodes.split(COMMA)) {
+        for (String node : sentinelNodes.split(",")) {
             String trimmed = node.trim();
             if (trimmed.isEmpty()) {
                 continue;
@@ -372,8 +372,10 @@ public class ConfigCenterAutoConfiguration
     @Bean
     @ConditionalOnMissingBean
     public LocalYamlPersistent localYamlPersistent() {
-        String cacheDir = System.getProperty("user.home") + "/.niming-lite-config-center/cache";
-        return new LocalYamlPersistent(cacheDir);
+        String localCacheDir = (properties.getLocalCacheDir() != null && !properties.getLocalCacheDir().trim().isEmpty())
+                ? properties.getLocalCacheDir()
+                : Constants.getDefaultLocalCacheDir();
+        return new LocalYamlPersistent(localCacheDir);
     }
 
     // ── 核心组件 ──────────────────────────────────────────────────────────────
