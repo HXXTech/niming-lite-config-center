@@ -7,21 +7,21 @@
 ```xml
 <!-- 核心 Starter（业务服务引入） -->
 <dependency>
-    <groupId>study.niming</groupId>
+    <groupId>niming</groupId>
     <artifactId>niming-lite-config-center-core</artifactId>
     <version>1.0.0</version>
 </dependency>
 
 <!-- 安全模块（core 已自动依赖，无需单独引入） -->
 <dependency>
-    <groupId>study.niming</groupId>
+    <groupId>niming</groupId>
     <artifactId>niming-lite-config-center-security</artifactId>
     <version>1.0.0</version>
 </dependency>
 
 <!-- 安全工具模块（仅管理后台或运维工具工程按需引入，业务服务不要引入） -->
 <dependency>
-    <groupId>study.niming</groupId>
+    <groupId>niming</groupId>
     <artifactId>niming-lite-config-center-security-tool</artifactId>
     <version>1.0.0</version>
 </dependency>
@@ -39,7 +39,7 @@
 
 ```xml
 <dependency>
-    <groupId>study.niming</groupId>
+    <groupId>niming</groupId>
     <artifactId>niming-lite-config-center-core</artifactId>
     <version>1.0.0</version>
 </dependency>
@@ -415,7 +415,7 @@ public class PayService {
 
 ```bash
 java -cp niming-lite-config-center-security-1.0.0.jar \
-  study.niming.lite.config.center.security.tool.RootKeyGenTool \
+  niming.lite.config.center.security.tool.RootKeyGenTool \
   --output /secure/root.key
 ```
 
@@ -509,7 +509,7 @@ java -Dconfig.root.key.path=/secure/root.key -jar your-app.jar
 export CONFIG_PLAIN_VALUE="your-secret-value"
 
 java -cp niming-lite-config-center-security-1.0.0.jar \
-  study.niming.lite.config.center.security.tool.ConfigEncryptTool \
+  niming.lite.config.center.security.tool.ConfigEncryptTool \
   --root-key-path /secure/root.key \
   --value-env CONFIG_PLAIN_VALUE \
   --namespace my-app \
@@ -560,7 +560,7 @@ private volatile String alipaySecretKey;
 
 ```bash
 java -cp niming-lite-config-center-security-1.0.0.jar \
-  study.niming.lite.config.center.security.tool.CekRotateTool \
+  niming.lite.config.center.security.tool.CekRotateTool \
   --root-key-path /secure/root.key \
   --redis-host 127.0.0.1 \
   --redis-port 6379 \

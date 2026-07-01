@@ -108,12 +108,12 @@
 
 验收标准：提供 `CekRotateTool` 命令行工具，自动完成新 CEK 生成、历史密文重加密、版本号提示更新全流程；轮换期间新旧版本 CEK 并存，最多兼容回退 2 个旧版本；滚动发布期间各实例均可正常解密。
 
-> **工具位置**：独立安全工具模块 `niming-lite-config-center-security-tool`（工具类：`study.niming.lite.config.center.security.tool.CekRotateTool`）
+> **工具位置**：独立安全工具模块 `niming-lite-config-center-security-tool`（工具类：`niming.lite.config.center.security.tool.CekRotateTool`）
 > 
 > **使用示例**：
 > ```bash
 > java -cp niming-lite-config-center-security-tool-*.jar:niming-lite-config-center-security-*.jar \
->   study.niming.lite.config.center.security.tool.CekRotateTool \
+>   niming.lite.config.center.security.tool.CekRotateTool \
 >   --root-key-path /secure/root.key \
 >   --redis-host 127.0.0.1 \
 >   --redis-port 6379 \
@@ -126,7 +126,7 @@
 
 验收标准：提供 `ConfigEncryptTool` 命令行工具；明文通过环境变量传入，不在命令行参数中直接传值，防止进程列表泄露；输出密文字符串可直接写入 Redis。
 
-> **工具位置**：独立安全工具模块 `niming-lite-config-center-security-tool`（工具类：`study.niming.lite.config.center.security.tool.ConfigEncryptTool`）
+> **工具位置**：独立安全工具模块 `niming-lite-config-center-security-tool`（工具类：`niming.lite.config.center.security.tool.ConfigEncryptTool`）
 >
 > **使用示例**：
 > ```bash
@@ -134,7 +134,7 @@
 > export CONFIG_PLAIN_VALUE="your-secret-value"
 >
 > java -cp niming-lite-config-center-security-tool-*.jar:niming-lite-config-center-security-*.jar \
->   study.niming.lite.config.center.security.tool.ConfigEncryptTool \
+>   niming.lite.config.center.security.tool.ConfigEncryptTool \
 >   --root-key-path /secure/root.key \
 >   --value-env CONFIG_PLAIN_VALUE \
 >   --namespace my-app \
@@ -149,12 +149,12 @@
 
 验收标准：提供 `RootKeyGenTool` 命令行工具，生成 32 字节随机根密钥文件，自动设置文件权限为 400。
 
-> **工具位置**：独立安全工具模块 `niming-lite-config-center-security-tool`（工具类：`study.niming.lite.config.center.security.tool.RootKeyGenTool`）
+> **工具位置**：独立安全工具模块 `niming-lite-config-center-security-tool`（工具类：`niming.lite.config.center.security.tool.RootKeyGenTool`）
 >
 > **使用示例**：
 > ```bash
 > java -cp niming-lite-config-center-security-tool-*.jar \
->   study.niming.lite.config.center.security.tool.RootKeyGenTool \
+>   niming.lite.config.center.security.tool.RootKeyGenTool \
 >   --output /secure/root.key
 > ```
 >

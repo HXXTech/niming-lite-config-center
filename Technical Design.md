@@ -2,7 +2,7 @@
 
 **项目名称**：niming-lite-config-center  
 **版本**：1.0.0  
-**根包名**：`study.niming.lite.config.center`
+**根包名**：`niming.lite.config.center`
 
 ---
 
@@ -946,13 +946,13 @@ public class AlipayClientHolder extends AbstractConfigDrivenHolder<AlipayClient>
 
 ### 14.1 RootKeyGenTool（根密钥生成）
 
-**类路径**：`study.niming.lite.config.center.security.tool.RootKeyGenTool`
+**类路径**：`niming.lite.config.center.security.tool.RootKeyGenTool`
 
 生成符合安全要求的 32 字节随机根密钥文件，自动设置文件权限为 400（仅 POSIX 系统）。
 
 ```bash
 java -cp niming-lite-config-center-security-*.jar \
-  study.niming.lite.config.center.security.tool.RootKeyGenTool \
+  niming.lite.config.center.security.tool.RootKeyGenTool \
   --output /secure/root.key
 ```
 
@@ -963,7 +963,7 @@ java -cp niming-lite-config-center-security-*.jar \
 
 ### 14.2 ConfigEncryptTool（配置加密）
 
-**类路径**：`study.niming.lite.config.center.security.tool.ConfigEncryptTool`
+**类路径**：`niming.lite.config.center.security.tool.ConfigEncryptTool`
 
 将明文加密为密文，明文通过环境变量传入，防止进程列表泄露。
 
@@ -972,7 +972,7 @@ java -cp niming-lite-config-center-security-*.jar \
 export CONFIG_PLAIN_VALUE="your-secret-value"
 
 java -cp niming-lite-config-center-security-*.jar \
-  study.niming.lite.config.center.security.tool.ConfigEncryptTool \
+  niming.lite.config.center.security.tool.ConfigEncryptTool \
   --root-key-path /secure/root.key \
   --value-env CONFIG_PLAIN_VALUE \
   --namespace my-app \
@@ -992,13 +992,13 @@ unset CONFIG_PLAIN_VALUE
 
 ### 14.3 CekRotateTool（CEK 轮换）
 
-**类路径**：`study.niming.lite.config.center.security.tool.CekRotateTool`
+**类路径**：`niming.lite.config.center.security.tool.CekRotateTool`
 
 定期轮换 CEK，自动完成新 CEK 生成、历史密文重加密。
 
 ```bash
 java -cp niming-lite-config-center-security-*.jar \
-  study.niming.lite.config.center.security.tool.CekRotateTool \
+  niming.lite.config.center.security.tool.CekRotateTool \
   --root-key-path /secure/root.key \
   --redis-host 127.0.0.1 \
   --redis-port 6379 \

@@ -59,5 +59,5 @@ niming:
 
 logging:
   level:
-    study.niming.lite.config.center: INFO
+    niming.lite.config.center: INFO
     org.springframework.web.filter.CommonsRequestLoggingFilter: DEBUG
