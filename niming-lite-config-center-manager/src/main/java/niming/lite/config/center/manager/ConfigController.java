@@ -327,15 +327,6 @@ public class ConfigController {
                 Map<String, Object> r = new LinkedHashMap<>();
                 r.put("sourceKey", srcKey);
                 try {
-                    // 跳过 CEK 密钥 key，防止覆盖目标环境的加密密钥
-                    if (srcKey.contains(":cek:")) {
-                        r.put("status", "skipped");
-                        r.put("reason", "CEK 密钥 key 不允许复制");
-                        skipped++;
-                        results.add(r);
-                        continue;
-                    }
-
                     // 读取源配置
                     String rawJson = multiDbManager.getFromDb(sourceDb, srcKey);
                     if (rawJson == null) {
