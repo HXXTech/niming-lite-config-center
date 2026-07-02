@@ -371,25 +371,28 @@ public class ConfigController {
                     // 加密配置：用源 CEK 解密，再用目标 CEK 重加密，保证目标环境可正常解密
                     String targetValue = srcMeta.getValue();
                     boolean targetEncrypted = srcMeta.isEncrypted();
-                    if (srcMeta.isEncrypted() && AesSecureTool.isCipherText(srcMeta.getValue())) {
-                        try {
-                            String srcNs  = parseNsFromKey(srcKey);
-                            String srcEnv = properties.resolveEnvByDb(sourceDb);
-                            CekManager srcCekMgr  = getCekManagerForNamespace(sourceDb, srcNs, srcEnv);
-                            CekManager tgtCekMgr  = getCekManagerForNamespace(targetDb, targetNamespace, targetEnv);
-                            byte[] tgtCek = null;
+                    if (srcMeta.isEncrypted()) {
+                        String cipherText = resolveCipherText(srcMeta.getValue());
+                        if (cipherText != null && AesSecureTool.isCipherText(cipherText)) {
                             try {
-                                String plainText = srcCekMgr.decryptWithFallback(srcMeta.getValue());
-                                tgtCek = tgtCekMgr.getCurrentCek();
-                                targetValue = AesSecureTool.encrypt(plainText, tgtCek);
-                                log.debug("复制加密配置已重加密: {} -> {}", srcKey, targetKey);
-                            } finally {
-                                if (tgtCek != null) {
-                                    Arrays.fill(tgtCek, (byte) 0);
+                                String srcNs  = parseNsFromKey(srcKey);
+                                String srcEnv = properties.resolveEnvByDb(sourceDb);
+                                CekManager srcCekMgr  = getCekManagerForNamespace(sourceDb, srcNs, srcEnv);
+                                CekManager tgtCekMgr  = getCekManagerForNamespace(targetDb, targetNamespace, targetEnv);
+                                byte[] tgtCek = null;
+                                try {
+                                    String plainText = srcCekMgr.decryptWithFallback(cipherText);
+                                    tgtCek = tgtCekMgr.getCurrentCek();
+                                    targetValue = AesSecureTool.encrypt(plainText, tgtCek);
+                                    log.debug("复制加密配置已重加密: {} -> {}", srcKey, targetKey);
+                                } finally {
+                                    if (tgtCek != null) {
+                                        Arrays.fill(tgtCek, (byte) 0);
+                                    }
                                 }
+                            } catch (Exception ex) {
+                                log.warn("复制加密配置重加密失败 key={}，将保留原密文: {}", srcKey, ex.getMessage());
                             }
-                        } catch (Exception ex) {
-                            log.warn("复制加密配置重加密失败 key={}，将保留原密文: {}", srcKey, ex.getMessage());
                         }
                     }
 
@@ -1662,6 +1665,42 @@ public class ConfigController {
     @SuppressWarnings("PMD.UnusedFormalParameter")
     private String parseEnvFromKey(String key, int db) {
         return properties.resolveEnvByDb(db);
+    }
+
+    /**
+     * 从配置值中提取实际密文，兼容历史数据中的嵌套 JSON 编码。
+     * <p>
+     * 正常情况：value 直接是密文（{@code v1:...}），原样返回。
+     * 历史异常：value 被二次 JSON 编码（如 {@code {"value":"v1:..."}}），
+     * 递归解析 ConfigMeta 直到取出真正的密文。
+     *
+     * @param value 从 ConfigMeta 中取出的 value 字段
+     * @return 实际密文字符串，无法解析时返回原值
+     */
+    private String resolveCipherText(String value) {
+        if (value == null) {
+            return null;
+        }
+        String current = value;
+        // 递归解包：最多 3 层，防止死循环
+        for (int i = 0; i < 3; i++) {
+            if (AesSecureTool.isCipherText(current)) {
+                return current;
+            }
+            if (current.trim().startsWith("{")) {
+                try {
+                    ConfigMeta inner = ConfigMeta.parse(current);
+                    if (inner != null && inner.getValue() != null
+                            && !inner.getValue().equals(current)
+                            && AesSecureTool.isCipherText(inner.getValue())) {
+                        current = inner.getValue();
+                        continue;
+                    }
+                } catch (Exception ignored) {}
+            }
+            break;
+        }
+        return current;
     }
 
     // ── 工具方法 ──────────────────────────────────────────────────────────────
