@@ -368,11 +368,36 @@ public class ConfigController {
                     }
 
                     // 写入目标（版本从 1 重新开始，updatedBy 标记为 copy）
+                    // 加密配置：用源 CEK 解密，再用目标 CEK 重加密，保证目标环境可正常解密
+                    String targetValue = srcMeta.getValue();
+                    boolean targetEncrypted = srcMeta.isEncrypted();
+                    if (srcMeta.isEncrypted() && AesSecureTool.isCipherText(srcMeta.getValue())) {
+                        try {
+                            String srcNs  = parseNsFromKey(srcKey);
+                            String srcEnv = properties.resolveEnvByDb(sourceDb);
+                            CekManager srcCekMgr  = getCekManagerForNamespace(sourceDb, srcNs, srcEnv);
+                            CekManager tgtCekMgr  = getCekManagerForNamespace(targetDb, targetNamespace, targetEnv);
+                            byte[] tgtCek = null;
+                            try {
+                                String plainText = srcCekMgr.decryptWithFallback(srcMeta.getValue());
+                                tgtCek = tgtCekMgr.getCurrentCek();
+                                targetValue = AesSecureTool.encrypt(plainText, tgtCek);
+                                log.debug("复制加密配置已重加密: {} -> {}", srcKey, targetKey);
+                            } finally {
+                                if (tgtCek != null) {
+                                    Arrays.fill(tgtCek, (byte) 0);
+                                }
+                            }
+                        } catch (Exception ex) {
+                            log.warn("复制加密配置重加密失败 key={}，将保留原密文: {}", srcKey, ex.getMessage());
+                        }
+                    }
+
                     ConfigMeta targetMeta = new ConfigMeta(
-                            srcMeta.getValue(),
+                            targetValue,
                             srcMeta.getType() != null ? srcMeta.getType() : DataType.STRING,
                             srcMeta.getDesc(),
-                            srcMeta.isEncrypted()
+                            targetEncrypted
                     );
                     // 若目标已有记录（overwrite 策略），版本递增
                     String existingJson = multiDbManager.getFromDb(targetDb, targetKey);
