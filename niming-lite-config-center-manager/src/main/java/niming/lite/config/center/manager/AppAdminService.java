@@ -16,7 +16,6 @@ import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.*;
-import java.util.stream.Collectors;
 
 /**
  * 应用准入管理服务。
@@ -24,23 +23,19 @@ import java.util.stream.Collectors;
  * 负责在 DB0（系统保留库）中维护应用准入记录（{@code config-center:app:{namespace}}），
  * 提供注册、查询、禁用/启用等操作，并在注册时执行唯一性校验。
  * <p>
- * <b>准入记录数据结构</b>（存储在 DB0，不含 rootKeyContent）：
+ * <b>准入记录数据结构</b>（{@link AppRegistration}，存储在 DB0，不含 rootKeyContent）：
  * <pre>
- * [
- *   { "env": "prod",    "assignedDb": 1, "status": "active", "createdAt": "2025-01-01T00:00:00Z", "remark": "" },
- *   { "env": "staging", "assignedDb": 3, "status": "active", "createdAt": "2025-01-02T00:00:00Z", "remark": "" }
- * ]
+ * {
+ *   "prod":    { "assignedDb": 1, "status": "active", "createdAt": "...", "remark": "", "ceks": [...] },
+ *   "staging": { "assignedDb": 3, "status": "active", "createdAt": "...", "remark": "", "ceks": [...] }
+ * }
  * </pre>
- * 每个 env 独立一条记录，各自有独立的 assignedDb、status、createdAt、remark。
- * namespace 从 Redis key 名（{@code config-center:app:{namespace}}）推断，不冗余存储。
- * <p>
- * <b>兼容旧格式</b>：读取时若发现旧格式（单个 Map 含 assignedDb + allowedEnvs），
- * 自动迁移为新数组格式并回写 Redis。
+ * 每个 env 作为顶层 key，值为 {@link EnvInfo}，各自有独立的 assignedDb、status、ceks 等。
+ * namespace 从 Redis key 名推断，不冗余存储。读取时自动兼容旧格式并迁移。
  * <p>
  * <b>DB 分配规则</b>：每个 env 独立分配 DB，assignedDb 必须属于该 env 在 env-db-mapping 中的列表。
  * <p>
- * <b>root.key 存储规则</b>：注册时每个 env 对应一个本地文件，命名为
- * {@code {namespace}-{env}-root.key}，存放在 {@code namespaceRootKeyDir} 目录下。
+ * <b>root.key 存储规则</b>：注册时每个 env 对应一个本地文件 {@code {namespace}-{env}-root.key}，
  * rootKeyContent 不写入 Redis，仅落本地磁盘。
  * <p>
  * <b>唯一性规则</b>：同一 namespace 在同一 env 下不可重复注册（active 状态）。
@@ -270,16 +265,13 @@ public class AppAdminService {
             }
         }
 
-        // ── 读取已有条目，按 env 做唯一性校验 ──
-        List<Map<String, Object>> existingEntries = readEnvEntries(namespace);
+        // ── 读取已有注册信息，按 env 做唯一性校验 ──
+        AppRegistration existing = readRegistration(namespace);
         List<String> conflictEnvs = new ArrayList<>();
         for (String env : allowedEnvs) {
-            for (Map<String, Object> e : existingEntries) {
-                if (env.equalsIgnoreCase(String.valueOf(e.get("env")))
-                        && "active".equalsIgnoreCase(String.valueOf(e.getOrDefault("status", "active")))) {
-                    conflictEnvs.add(env);
-                    break;
-                }
+            EnvInfo info = (existing != null) ? existing.getEnv(env) : null;
+            if (info != null && "active".equalsIgnoreCase(info.getStatus())) {
+                conflictEnvs.add(env);
             }
         }
         if (!conflictEnvs.isEmpty()) {
@@ -296,22 +288,17 @@ public class AppAdminService {
             return fail("写入 root.key 文件失败: " + e.getMessage());
         }
 
-        // ── 构建新条目并追加写入 Redis ──
+        // ── 构建 EnvInfo 并追加到 AppRegistration ──
         String now = Instant.now().toString();
         String remarkTrimmed = remark != null ? remark.trim() : "";
-        List<Map<String, Object>> updatedEntries = new ArrayList<>(existingEntries);
+        AppRegistration reg = (existing != null) ? existing : new AppRegistration();
         for (String env : allowedEnvs) {
             int assignedDb = envDbMap.get(env);
-            Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("env",        env);
-            entry.put("assignedDb", assignedDb);
-            entry.put("status",     "active");
-            entry.put("createdAt",  now);
-            entry.put("remark",     remarkTrimmed);
-            updatedEntries.add(entry);
+            EnvInfo info = new EnvInfo(assignedDb, "active", now, remarkTrimmed);
+            reg.putEnv(env, info);
         }
         try {
-            writeEnvEntries(namespace, updatedEntries);
+            writeRegistration(namespace, reg);
             log.info("应用准入记录已写入: namespace={}, envDbMap={}, keyFiles={}",
                     namespace, envDbMap, savedFiles);
             Map<String, Object> data = new LinkedHashMap<>();
@@ -348,24 +335,17 @@ public class AppAdminService {
         Set<String> keys = scanAppKeys();
         for (String key : keys) {
             String ns = key.startsWith(Constants.APP_REG_KEY_PREFIX) ? key.substring(Constants.APP_REG_KEY_PREFIX.length()) : key;
-            List<Map<String, Object>> entries = readEnvEntries(ns);
-            for (Map<String, Object> entry : entries) {
-                String entryEnv = String.valueOf(entry.getOrDefault("env", ""));
-                if (!envName.equalsIgnoreCase(entryEnv)) {
-                    continue;
-                }
-                String status = String.valueOf(entry.getOrDefault("status", "active"));
-                if (!"active".equalsIgnoreCase(status)) {
-                    continue;
-                }
-                Object dbObj = entry.get("assignedDb");
-                if (dbObj == null) {
-                    continue;
-                }
-                int db = Integer.parseInt(String.valueOf(dbObj));
-                if (occupancy.containsKey(db)) {
-                    occupancy.put(db, ns);
-                }
+            AppRegistration reg = readRegistration(ns);
+            if (reg == null) {
+                continue;
+            }
+            EnvInfo info = reg.getEnv(envName);
+            if (info == null || !"active".equalsIgnoreCase(info.getStatus())) {
+                continue;
+            }
+            Integer db = info.getAssignedDb();
+            if (db != null && occupancy.containsKey(db)) {
+                occupancy.put(db, ns);
             }
         }
         return occupancy;
@@ -460,29 +440,29 @@ public class AppAdminService {
         return keys;
     }
 
-    // ── 底层：读取 / 写入 env 条目数组 ──────────────────────────────────────
+    // ── 底层：读取 / 写入注册信息 ────────────────────────────────────────────
 
     /**
-     * 从 Redis 读取指定 namespace 的 env 条目列表，并自动迁移旧格式。
+     * 读取指定 namespace 的 AppRegistration（可能为 null）。
      * <p>
-     * 新格式使用 {@link AppRegistration} 模型（env-keyed 对象）。<br>
-     * 旧数组格式 ({@code [{env, assignedDb, ...}]}) 自动迁移。<br>
-     * 旧单 Map 格式 ({@code {assignedDb, allowedEnvs}}) 自动迁移。
-     *
-     * @return env 条目列表（可能为空），每项为 Map；不存在时返回空列表
+     * 自动兼容并迁移旧格式：
+     * <ul>
+     *   <li>旧数组格式 {@code [{env, assignedDb, ...}]} → 自动迁移</li>
+     *   <li>旧单 Map 格式 {@code {assignedDb, allowedEnvs}} → 自动迁移</li>
+     * </ul>
      */
-    public List<Map<String, Object>> readEnvEntries(String namespace) {
-        String appKey = Constants.APP_REG_KEY_PREFIX + namespace;
-        String rawJson = systemRedisTemplate.opsForValue().get(appKey);
+    private AppRegistration readRegistration(String namespace) {
+        String rawJson = systemRedisTemplate.opsForValue()
+                .get(Constants.APP_REG_KEY_PREFIX + namespace);
         if (rawJson == null) {
-            return new ArrayList<>();
+            return null;
         }
         try {
-            rawJson = rawJson.trim();
-            if (rawJson.startsWith("[")) {
+            String trimmed = rawJson.trim();
+            if (trimmed.startsWith("[")) {
                 // 旧数组格式，自动迁移为 AppRegistration
                 @SuppressWarnings("unchecked")
-                List<Map<String, Object>> list = objectMapper.readValue(rawJson, List.class);
+                List<Map<String, Object>> list = objectMapper.readValue(trimmed, List.class);
                 AppRegistration reg = new AppRegistration();
                 for (Map<String, Object> e : list) {
                     String env = String.valueOf(e.get("env"));
@@ -491,54 +471,31 @@ public class AppAdminService {
                 }
                 writeRegistration(namespace, reg);
                 log.info("应用准入记录已自动迁移为 AppRegistration 格式: namespace={}", namespace);
-                return buildEntryList(reg);
+                return reg;
             }
-            // AppRegistration 格式
-            AppRegistration reg = objectMapper.readValue(rawJson, AppRegistration.class);
-            if (reg == null) {
-                return new ArrayList<>();
-            }
-            return buildEntryList(reg);
+            // 尝试 AppRegistration 格式
+            return objectMapper.readValue(trimmed, AppRegistration.class);
         } catch (Exception e) {
-            // 兼容旧格式（单 Map）
+            // 兼容旧格式（单 Map 含 assignedDb + allowedEnvs）
             try {
                 @SuppressWarnings("unchecked")
-                Map<String, Object> old = objectMapper.readValue(rawJson, Map.class);
-                List<Map<String, Object>> migrated = migrateOldFormat(namespace, old);
-                AppRegistration reg = new AppRegistration();
-                for (Map<String, Object> entry : migrated) {
-                    String env = String.valueOf(entry.get("env"));
-                    EnvInfo info = buildEnvInfoFromMap(entry);
-                    reg.putEnv(env, info);
-                }
+                Map<String, Object> old = objectMapper.readValue(rawJson.trim(), Map.class);
+                AppRegistration reg = migrateOldSingleMap(old);
                 writeRegistration(namespace, reg);
                 log.info("旧格式准入记录已迁移为 AppRegistration 格式: namespace={}", namespace);
-                return migrated;
+                return reg;
             } catch (Exception ex) {
                 log.warn("解析应用准入记录失败: namespace={}, error={}", namespace, ex.getMessage());
-                return new ArrayList<>();
+                return null;
             }
         }
     }
 
     /**
-     * 将 env 条目 Map 转换为 EnvInfo 对象（不含 CEK）。
-     */
-    private EnvInfo buildEnvInfoFromMap(Map<String, Object> entry) {
-        Integer assignedDb = entry.get("assignedDb") != null
-                ? Integer.parseInt(String.valueOf(entry.get("assignedDb"))) : null;
-        String status = String.valueOf(entry.getOrDefault("status", "active"));
-        String createdAt = String.valueOf(entry.getOrDefault("createdAt", ""));
-        String remark = String.valueOf(entry.getOrDefault("remark", ""));
-        return new EnvInfo(assignedDb, status, createdAt, remark);
-    }
-
-    /**
-     * 将旧格式（单 Map 含 assignedDb + allowedEnvs）迁移为新格式（env 条目数组）。
+     * 将旧格式（单 Map 含 assignedDb + allowedEnvs）迁移为 AppRegistration。
      * 旧格式中所有 env 共用同一个 assignedDb，迁移时每个 env 独立一条记录。
      */
-    private List<Map<String, Object>> migrateOldFormat(String namespace, Map<String, Object> old) {
-        List<Map<String, Object>> result = new ArrayList<>();
+    private AppRegistration migrateOldSingleMap(Map<String, Object> old) {
         Object dbObj = old.get("assignedDb");
         int assignedDb = dbObj != null ? Integer.parseInt(String.valueOf(dbObj)) : 0;
         String status = String.valueOf(old.getOrDefault("status", "active"));
@@ -557,52 +514,23 @@ public class AppAdminService {
                 envs.add(inferredEnv);
             }
         }
+        AppRegistration reg = new AppRegistration();
         for (String env : envs) {
-            Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("env", env);
-            entry.put("assignedDb", assignedDb);
-            entry.put("status", status);
-            entry.put("createdAt", createdAt);
-            entry.put("remark", remark);
-            result.add(entry);
+            reg.putEnv(env, new EnvInfo(assignedDb, status, createdAt, remark));
         }
-        log.info("旧格式迁移: namespace={}, assignedDb={}, envs={}", namespace, assignedDb, envs);
-        return result;
+        return reg;
     }
 
     /**
-     * 将 AppRegistration 转换为 env 条目 Map 列表。
+     * 将旧数组格式中的 env 条目 Map 转换为 EnvInfo 对象（迁移辅助，不含 CEK）。
      */
-    private List<Map<String, Object>> buildEntryList(AppRegistration reg) {
-        List<Map<String, Object>> result = new ArrayList<>();
-        for (Map.Entry<String, EnvInfo> e : reg.getEnvMap().entrySet()) {
-            Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("env", e.getKey());
-            EnvInfo info = e.getValue();
-            entry.put("assignedDb", info.getAssignedDb());
-            entry.put("status", info.getStatus());
-            entry.put("createdAt", info.getCreatedAt());
-            entry.put("remark", info.getRemark());
-            result.add(entry);
-        }
-        return result;
-    }
-
-    /**
-     * 读取指定 namespace 的 AppRegistration（可能为 null）。
-     */
-    private AppRegistration readRegistration(String namespace) {
-        String rawJson = systemRedisTemplate.opsForValue()
-                .get(Constants.APP_REG_KEY_PREFIX + namespace);
-        if (rawJson == null) {
-            return null;
-        }
-        try {
-            return objectMapper.readValue(rawJson.trim(), AppRegistration.class);
-        } catch (Exception e) {
-            log.warn("读取注册信息失败: namespace={}", namespace, e);
-            return null;
-        }
+    private EnvInfo buildEnvInfoFromMap(Map<String, Object> entry) {
+        Integer assignedDb = entry.get("assignedDb") != null
+                ? Integer.parseInt(String.valueOf(entry.get("assignedDb"))) : null;
+        String status = String.valueOf(entry.getOrDefault("status", "active"));
+        String createdAt = String.valueOf(entry.getOrDefault("createdAt", ""));
+        String remark = String.valueOf(entry.getOrDefault("remark", ""));
+        return new EnvInfo(assignedDb, status, createdAt, remark);
     }
 
     /**
@@ -613,40 +541,6 @@ public class AppAdminService {
             systemRedisTemplate.opsForValue().set(
                     Constants.APP_REG_KEY_PREFIX + namespace,
                     objectMapper.writeValueAsString(reg));
-        } catch (Exception e) {
-            throw new RuntimeException("写入应用准入记录失败: " + e.getMessage(), e);
-        }
-    }
-
-    /**
-     * 将 env 条目列表写入 Redis，保留已有 CEK。
-     */
-    private void writeEnvEntries(String namespace, List<Map<String, Object>> entries) {
-        try {
-            // 先读已有 registration 保留 ceks
-            AppRegistration reg = readRegistration(namespace);
-            if (reg == null) {
-                reg = new AppRegistration();
-            }
-            // 用 entries 更新 reg，保留已有 ceks
-            for (Map<String, Object> entry : entries) {
-                String env = String.valueOf(entry.get("env"));
-                EnvInfo existing = reg.getEnv(env);
-                EnvInfo info = buildEnvInfoFromMap(entry);
-                if (existing != null && existing.getCeks() != null && !existing.getCeks().isEmpty()) {
-                    info.setCeks(existing.getCeks());
-                }
-                reg.putEnv(env, info);
-            }
-            // 清理不在 entries 中的 env
-            Set<String> newEnvNames = entries.stream()
-                    .map(e -> String.valueOf(e.get("env"))).collect(Collectors.toSet());
-            for (String envName : new ArrayList<>(reg.getEnvNames())) {
-                if (!newEnvNames.contains(envName)) {
-                    reg.getEnvMap().remove(envName);
-                }
-            }
-            writeRegistration(namespace, reg);
         } catch (Exception e) {
             throw new RuntimeException("写入应用准入记录失败: " + e.getMessage(), e);
         }
@@ -663,14 +557,21 @@ public class AppAdminService {
         Set<String> keys = scanAppKeys();
 
         for (String key : keys) {
-            // 从 key 名推断 namespace
             String ns = key.startsWith(Constants.APP_REG_KEY_PREFIX) ? key.substring(Constants.APP_REG_KEY_PREFIX.length()) : key;
-            List<Map<String, Object>> entries = readEnvEntries(ns);
-            for (Map<String, Object> entry : entries) {
-                Map<String, Object> view = new LinkedHashMap<>(entry);
+            AppRegistration reg = readRegistration(ns);
+            if (reg == null) {
+                continue;
+            }
+            for (Map.Entry<String, EnvInfo> e : reg.getEnvMap().entrySet()) {
+                String env = e.getKey();
+                EnvInfo info = e.getValue();
+                Map<String, Object> view = new LinkedHashMap<>();
                 view.put("namespace", ns);
-                String env = String.valueOf(entry.getOrDefault("env", ""));
-                // 检查本地 root.key 文件是否存在
+                view.put("env", env);
+                view.put("assignedDb", info.getAssignedDb());
+                view.put("status", info.getStatus());
+                view.put("createdAt", info.getCreatedAt());
+                view.put("remark", info.getRemark());
                 boolean hasFile = false;
                 if (!namespaceRootKeyDir.isEmpty() && !ns.isEmpty() && !env.isEmpty()) {
                     hasFile = Files.exists(Paths.get(namespaceRootKeyDir, ns + "-" + env + "-root.key"));
@@ -695,23 +596,36 @@ public class AppAdminService {
      * @return 准入条目（含 namespace/rootKeyContent），不存在时返回 null
      */
     public Map<String, Object> getApp(String namespace, String env) {
-        List<Map<String, Object>> entries = readEnvEntries(namespace);
-        Map<String, Object> matched = null;
-        for (Map<String, Object> e : entries) {
-            if (env == null || env.isEmpty() || env.equals(String.valueOf(e.get("env")))) {
-                matched = e;
+        AppRegistration reg = readRegistration(namespace);
+        if (reg == null) {
+            return null;
+        }
+        String matchedEnv = null;
+        EnvInfo matchedInfo = null;
+        if (env != null && !env.isEmpty()) {
+            matchedInfo = reg.getEnv(env);
+            matchedEnv = env;
+        } else {
+            // env 为空时取第一个
+            for (Map.Entry<String, EnvInfo> e : reg.getEnvMap().entrySet()) {
+                matchedEnv = e.getKey();
+                matchedInfo = e.getValue();
                 break;
             }
         }
-        if (matched == null) {
+        if (matchedInfo == null) {
             return null;
         }
-        Map<String, Object> result = new LinkedHashMap<>(matched);
+        Map<String, Object> result = new LinkedHashMap<>();
         result.put("namespace", namespace);
+        result.put("env", matchedEnv);
+        result.put("assignedDb", matchedInfo.getAssignedDb());
+        result.put("status", matchedInfo.getStatus());
+        result.put("createdAt", matchedInfo.getCreatedAt());
+        result.put("remark", matchedInfo.getRemark());
         // 从本地文件读取 rootKeyContent
-        String targetEnv = String.valueOf(matched.getOrDefault("env", ""));
-        if (!namespaceRootKeyDir.isEmpty() && !targetEnv.isEmpty()) {
-            Path keyFile = Paths.get(namespaceRootKeyDir, namespace + "-" + targetEnv + "-root.key");
+        if (!namespaceRootKeyDir.isEmpty() && matchedEnv != null && !matchedEnv.isEmpty()) {
+            Path keyFile = Paths.get(namespaceRootKeyDir, namespace + "-" + matchedEnv + "-root.key");
             if (Files.exists(keyFile)) {
                 try {
                     String content = new String(Files.readAllBytes(keyFile), StandardCharsets.UTF_8).trim();
@@ -749,14 +663,20 @@ public class AppAdminService {
      * env 为 null 时变更该 namespace 下所有条目。
      */
     public Map<String, Object> setEnvStatus(String namespace, String env, String newStatus) {
-        List<Map<String, Object>> entries = readEnvEntries(namespace);
-        if (entries.isEmpty()) {
+        AppRegistration reg = readRegistration(namespace);
+        if (reg == null || reg.isEmpty()) {
             return fail("应用 '" + namespace + "' 不存在");
         }
         boolean changed = false;
-        for (Map<String, Object> entry : entries) {
-            if (env == null || env.isEmpty() || env.equals(String.valueOf(entry.get("env")))) {
-                entry.put("status", newStatus);
+        if (env != null && !env.isEmpty()) {
+            EnvInfo info = reg.getEnv(env);
+            if (info != null) {
+                info.setStatus(newStatus);
+                changed = true;
+            }
+        } else {
+            for (EnvInfo info : reg.getEnvMap().values()) {
+                info.setStatus(newStatus);
                 changed = true;
             }
         }
@@ -764,11 +684,11 @@ public class AppAdminService {
             return fail("应用 '" + namespace + "' 中未找到 env='" + env + "' 的记录");
         }
         try {
-            writeEnvEntries(namespace, entries);
+            writeRegistration(namespace, reg);
             log.info("应用状态已变更: namespace={}, env={}, newStatus={}", namespace,
                     env != null ? env : "all", newStatus);
             notifyRegistryRefresh();
-            return ok("应用 '" + namespace + "' 状态已变更为 " + newStatus, entries);
+            return ok("应用 '" + namespace + "' 状态已变更为 " + newStatus, null);
         } catch (Exception e) {
             return fail("变更应用状态失败: " + e.getMessage());
         }
@@ -787,19 +707,17 @@ public class AppAdminService {
      * @return 操作结果
      */
     public Map<String, Object> deleteApp(String namespace, String env) {
-        List<Map<String, Object>> entries = readEnvEntries(namespace);
-        if (entries.isEmpty()) {
+        AppRegistration reg = readRegistration(namespace);
+        if (reg == null || reg.isEmpty()) {
             return fail("应用 '" + namespace + "' 不存在");
         }
 
-        List<Map<String, Object>> toDelete = new ArrayList<>();
-        for (Map<String, Object> entry : entries) {
-            boolean envMatch = env == null || env.isEmpty()
-                    || env.equals(String.valueOf(entry.get("env")));
-            boolean isDisabled = "disabled".equalsIgnoreCase(
-                    String.valueOf(entry.getOrDefault("status", "")));
+        List<String> toDelete = new ArrayList<>();
+        for (Map.Entry<String, EnvInfo> e : reg.getEnvMap().entrySet()) {
+            boolean envMatch = env == null || env.isEmpty() || env.equals(e.getKey());
+            boolean isDisabled = "disabled".equalsIgnoreCase(e.getValue().getStatus());
             if (envMatch && isDisabled) {
-                toDelete.add(entry);
+                toDelete.add(e.getKey());
             }
         }
 
@@ -809,30 +727,23 @@ public class AppAdminService {
                     + "仅允许删除已禁用的记录");
         }
 
-        List<Map<String, Object>> remaining = new ArrayList<>(entries);
-        remaining.removeAll(toDelete);
-
         try {
-            if (remaining.isEmpty()) {
-                // 所有条目均已删除，直接删除 Redis key
+            for (String envName : toDelete) {
+                reg.getEnvMap().remove(envName);
+            }
+            if (reg.isEmpty()) {
                 systemRedisTemplate.delete(Constants.APP_REG_KEY_PREFIX + namespace);
                 log.info("应用准入记录已全部删除，Redis key 已移除: namespace={}", namespace);
             } else {
-                writeEnvEntries(namespace, remaining);
-                log.info("应用准入记录已删除部分条目: namespace={}, deletedEnvs={}",
-                        namespace, toDelete.stream()
-                                .map(m -> String.valueOf(m.get("env")))
-                                .collect(java.util.stream.Collectors.toList()));
+                writeRegistration(namespace, reg);
+                log.info("应用准入记录已删除部分条目: namespace={}, deletedEnvs={}", namespace, toDelete);
             }
-            List<String> deletedEnvs = toDelete.stream()
-                    .map(m -> String.valueOf(m.get("env")))
-                    .collect(java.util.stream.Collectors.toList());
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("namespace",    namespace);
-            data.put("deletedEnvs",  deletedEnvs);
-            data.put("remaining",    remaining.size());
+            data.put("deletedEnvs",  toDelete);
+            data.put("remaining",    reg.getEnvMap().size());
             notifyRegistryRefresh();
-            return ok("应用 '" + namespace + "' 已删除环境: " + deletedEnvs, data);
+            return ok("应用 '" + namespace + "' 已删除环境: " + toDelete, data);
         } catch (Exception e) {
             log.error("删除应用准入记录失败: namespace={}", namespace, e);
             return fail("删除准入记录失败: " + e.getMessage());
