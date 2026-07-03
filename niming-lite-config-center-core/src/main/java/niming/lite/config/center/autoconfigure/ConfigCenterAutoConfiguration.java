@@ -1,6 +1,8 @@
 package niming.lite.config.center.autoconfigure;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import niming.lite.config.center.common.model.AppRegistration;
+import niming.lite.config.center.common.model.EnvInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
@@ -184,27 +186,17 @@ public class ConfigCenterAutoConfiguration
         }
 
         try {
-            List<Map<String, Object>> entries =
-                    mapper.readValue(json,
-                        new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Object>>>() {});
+            AppRegistration registration = mapper.readValue(json, AppRegistration.class);
+            EnvInfo info = registration.getEnv(env);
 
-            // 按 namespace+env 精确匹配条目
-            Map<String, Object> matched = null;
-            for (Map<String, Object> entry : entries) {
-                if (env.equalsIgnoreCase(String.valueOf(entry.getOrDefault("env", "")))) {
-                    matched = entry;
-                    break;
-                }
-            }
-
-            if (matched == null) {
+            if (info == null) {
                 throw new IllegalStateException(
                         "配置中心初始化失败：应用 '" + namespace + "' 未注册环境 '" + env + "'。"
                         + "请联系管理员在管理后台为该应用注册此环境后再启动。");
             }
 
             // 校验状态
-            String status = String.valueOf(matched.getOrDefault("status", "active"));
+            String status = info.getStatus();
             if (STATUS_DISABLED.equalsIgnoreCase(status)) {
                 throw new IllegalStateException(
                         "配置中心初始化失败：应用 '" + namespace + "' 在环境 '" + env + "' 的准入已被禁用。"
@@ -212,13 +204,13 @@ public class ConfigCenterAutoConfiguration
             }
 
             // 读取 assignedDb
-            Object dbObj = matched.get("assignedDb");
+            Integer dbObj = info.getAssignedDb();
             if (dbObj == null) {
                 throw new IllegalStateException(
                         "配置中心初始化失败：应用 '" + namespace + "' 环境 '" + env + "' 的准入记录中缺少 assignedDb 字段。"
                         + "请联系管理员重新注册该应用。");
             }
-            int db = ((Number) dbObj).intValue();
+            int db = dbObj;
             if (db == ConfigCenterProperties.SYSTEM_DB) {
                 throw new IllegalStateException(
                         "配置中心初始化失败：应用 '" + namespace + "' 环境 '" + env + "' 的 assignedDb 为 DB0（系统保留库），"
