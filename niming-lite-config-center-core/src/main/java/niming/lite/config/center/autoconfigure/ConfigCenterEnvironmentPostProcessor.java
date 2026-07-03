@@ -797,48 +797,117 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
          * 从 env-keyed Map + List&lt;CekEntry&gt; 格式的注册 JSON 中提取 CEK。
          *
          * <p>不引入 JSON 库，字符串解析，满足 EnvironmentPostProcessor 零依赖约束。
+         * <p>
+         * 注意：实际 JSON 中 {@code ceks} 字段可能出现在 {@code assignedDb} 之前，
+         * 因此必须先通过大括号匹配定位完整的 env 对象，再在其中搜索 {@code ceks}，
+         * 否则会跳到相邻 env 对象中提取错误的 CEK。
          */
         private String extractCekFromRegistrationJson(String json, int version) {
-            // 按 assignedDb 值找目标 env
+            // 1. 按 assignedDb 值定位目标 env
             String targetDbStr = "\"assignedDb\":" + businessDb;
             int dbIdx = json.indexOf(targetDbStr);
             if (dbIdx < 0) {
                 return null;
             }
-            // 在 env 对象范围内找 "ceks" 数组
-            int envObjStart = json.indexOf('{', dbIdx);
+
+            // 2. 从 assignedDb 向前搜索，找到包含它的 env 对象的起始 '{'
+            int envObjStart = -1;
+            int depth = 0;
+            for (int i = dbIdx; i >= 0; i--) {
+                char c = json.charAt(i);
+                if (c == '}') {
+                    depth++;
+                } else if (c == '{') {
+                    if (depth == 0) {
+                        envObjStart = i;
+                        break;
+                    }
+                    depth--;
+                }
+            }
             if (envObjStart < 0) {
                 return null;
             }
-            int ceksIdx = json.indexOf("\"ceks\"", envObjStart);
+
+            // 3. 从 env 对象起始位置做大括号匹配，提取完整对象字符串
+            depth = 0;
+            String envObj = null;
+            for (int i = envObjStart; i < json.length(); i++) {
+                char c = json.charAt(i);
+                if (c == '{') {
+                    depth++;
+                } else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        envObj = json.substring(envObjStart, i + 1);
+                        break;
+                    }
+                }
+            }
+            if (envObj == null) {
+                return null;
+            }
+
+            // 4. 在 env 对象内找 "ceks" 数组
+            int ceksIdx = envObj.indexOf("\"ceks\"");
             if (ceksIdx < 0) {
                 return null;
             }
-            // 找 ceks 数组的 '['
-            int arrStart = json.indexOf('[', ceksIdx);
+            int arrStart = envObj.indexOf('[', ceksIdx);
             if (arrStart < 0) {
                 return null;
             }
-            // 在 ceks 数组中找匹配 version 的条目
+
+            // 5. 在 ceks 数组中找匹配 version 的条目
             String versionKey = "\"version\":" + version;
-            int verIdx = json.indexOf(versionKey, arrStart);
+            int verIdx = envObj.indexOf(versionKey, arrStart);
             if (verIdx < 0) {
                 return null;
             }
-            // 从该条目中提取 cipherText
-            int ctIdx = json.indexOf("\"cipherText\"", verIdx);
+
+            // 6. 从该条目中提取 cipherText
+            int ctIdx = envObj.indexOf("\"cipherText\"", verIdx);
             if (ctIdx < 0) {
                 return null;
             }
-            int valStart = json.indexOf('"', json.indexOf(':', ctIdx) + 1);
+            int valStart = envObj.indexOf('"', envObj.indexOf(':', ctIdx) + 1);
             if (valStart < 0) {
                 return null;
             }
-            int valEnd = json.indexOf('"', valStart + 1);
+            int valEnd = envObj.indexOf('"', valStart + 1);
             if (valEnd < 0) {
                 return null;
             }
-            return json.substring(valStart + 1, valEnd);
+
+            // JSON 反转义（cipherText 中 \/ 需还原为 /）
+            return unescapeJson(envObj.substring(valStart + 1, valEnd));
+        }
+
+        /**
+         * 基础 JSON 字符串反转义，处理常见转义序列。
+         */
+        private static String unescapeJson(String s) {
+            if (s.indexOf('\\') < 0) {
+                return s;
+            }
+            StringBuilder sb = new StringBuilder(s.length());
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c == '\\' && i + 1 < s.length()) {
+                    char next = s.charAt(i + 1);
+                    switch (next) {
+                        case '/':  sb.append('/');  i++; continue;
+                        case '\\': sb.append('\\'); i++; continue;
+                        case '"':  sb.append('"');  i++; continue;
+                        case 'n':  sb.append('\n'); i++; continue;
+                        case 't':  sb.append('\t'); i++; continue;
+                        case 'r':  sb.append('\r'); i++; continue;
+                        default:   sb.append(c); continue;
+                    }
+                }
+                sb.append(c);
+            }
+            return sb.toString();
         }
     }
 
