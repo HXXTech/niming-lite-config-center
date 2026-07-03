@@ -254,6 +254,10 @@
             <div class="tab" id="tab-admin" onclick="switchTab('admin')">🔐 应用管理</div>
             <div class="tab-spacer"></div>
             <div class="tab-actions">
+                <div class="search-wrap" style="display:inline-flex">
+                    <input type="text" id="globalSearchInput" class="input-search" placeholder="全局搜索 Key（回车搜索，支持 * 通配符）" style="width:320px" onkeydown="if(event.key==='Enter')doGlobalSearch()">
+                </div>
+                <button class="btn-sm btn-info" onclick="doGlobalSearch()">🔍 搜索</button>
                 <button class="btn-sm btn-primary" onclick="openAddModal()">+ 新增配置</button>
             </div>
         </div>
@@ -862,7 +866,145 @@
         input.focus();
     }
 
+    // ── 全局搜索（跨 DB）──────────────────────────────────────────────────────
+
+    async function doGlobalSearch() {
+        var input = document.getElementById('globalSearchInput');
+        var query = (input.value || '').trim();
+        if (!query) { showToast('请输入搜索关键词', 'info'); return; }
+
+        var tbody = document.getElementById('configBody');
+        tbody.innerHTML = '<tr><td colspan="9" class="table-placeholder"><span class="loading-spinner"></span>搜索中...</td></tr>';
+        document.getElementById('breadcrumb').innerHTML =
+            '<span style="color:#8e44ad;font-weight:600">🔍 全局搜索</span>'
+            + ' <span style="color:#ccc">/</span> '
+            + '<span style="font-family:monospace;color:#2c3e50">' + escHtml(query) + '</span>';
+
+        switchTab('configs');
+
+        try {
+            var url = '/api/configs/search?key=' + encodeURIComponent(query);
+            var res  = await fetch(url);
+            var json = await res.json();
+            if (json.success) {
+                var items = json.data.items || [];
+                document.getElementById('breadcrumb').innerHTML +=
+                    ' &nbsp;<span class="panel-count">' + items.length + ' 条结果</span>';
+                renderGlobalResults(items, query);
+            } else {
+                tbody.innerHTML = '<tr><td colspan="9" class="table-placeholder" style="color:#e74c3c">'
+                    + escHtml(json.message) + '</td></tr>';
+            }
+        } catch (e) {
+            tbody.innerHTML = '<tr><td colspan="9" class="table-placeholder" style="color:#e74c3c">网络错误: ' + escHtml(e.message) + '</td></tr>';
+        }
+    }
+
+    function renderGlobalResults(results, query) {
+        var tbody = document.getElementById('configBody');
+        if (!results || results.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="9" class="table-placeholder">没有匹配 "' + escHtml(query) + '" 的配置</td></tr>';
+            return;
+        }
+
+        function hl(s, keyword) {
+            if (!keyword || !s) return escHtml(s || '');
+            var cleanKey = keyword.replace(/\*/g, '');
+            if (!cleanKey) return escHtml(s);
+            var idx = s.toLowerCase().indexOf(cleanKey.toLowerCase());
+            if (idx < 0) return escHtml(s);
+            return escHtml(s.slice(0, idx))
+                + '<mark class="hl">' + escHtml(s.slice(idx, idx + cleanKey.length)) + '</mark>'
+                + hl(s.slice(idx + cleanKey.length), cleanKey);
+        }
+
+        tbody.innerHTML = results.map(function(item) {
+            var db       = item.db != null ? item.db : '-';
+            var key      = item.key || '';
+            var shortKey = item.shortKey || key;
+            var ns       = item.namespace || '';
+            var env      = item.env || '';
+            var value    = item.value || '';
+            var type     = item.type || 'STRING';
+            var desc     = item.desc || '';
+            var encrypted = !!item.encrypted;
+            var version  = item.version || 1;
+            var updatedAt = item.updatedAt
+                ? new Date(item.updatedAt).toLocaleString('zh-CN', {hour12: false})
+                : '-';
+
+            var TRUNCATE = 40;
+            var displayValue;
+            if (encrypted) {
+                displayValue = '<span style="color:#bbb;font-style:italic">（已加密）</span>';
+            } else if (value.length > TRUNCATE) {
+                displayValue = '<span class="val-cell">'
+                    + escHtml(value.substring(0, TRUNCATE))
+                    + '<span style="color:#bbb">...</span>'
+                    + '<span class="val-tooltip">' + escHtml(value) + '</span>'
+                    + '</span>';
+            } else {
+                displayValue = escHtml(value);
+            }
+
+            var encBadge  = encrypted
+                ? '<span class="badge badge-encrypted">加密</span>'
+                : '<span class="badge badge-plain">明文</span>';
+            var typeBadge = '<span class="badge badge-type">' + escHtml(type) + '</span>';
+
+            var decryptBtn = encrypted
+                ? '<button class="btn-sm btn-warning" onclick="openDecryptModal(' + db + ',\'' + escAttr(key) + '\')">明文</button> '
+                : '';
+
+            var jumpHref = 'javascript:jumpToApp(' + db + ',\'' + escAttr(ns) + '\',\'' + escAttr(env) + '\')';
+
+            return '<tr>'
+                + '<td style="font-family:monospace;font-size:12px;text-align:center"><span style="color:#8e44ad;font-weight:600">DB' + db + '</span></td>'
+                + '<td style="font-family:monospace;font-size:12px"><a href="' + jumpHref + '" style="color:#1565c0;text-decoration:none" title="点击跳转到该应用">' + escHtml(ns) + '</a> <span style="color:#aaa">/</span> <span style="color:#27ae60;font-size:11px">' + escHtml(env) + '</span></td>'
+                + '<td style="font-weight:500;font-size:13px;font-family:monospace">' + hl(shortKey, query) + '</td>'
+                + '<td class="meta-desc" style="font-size:12px">' + (desc ? escHtml(desc) : '<span style="color:#ddd">—</span>') + '</td>'
+                + '<td style="font-family:monospace;font-size:12px">' + displayValue + '</td>'
+                + '<td>' + typeBadge + '</td>'
+                + '<td>' + encBadge + '</td>'
+                + '<td><div class="meta-version">v' + version + '</div><div class="meta-version">' + updatedAt + '</div></td>'
+                + '<td style="white-space:nowrap">'
+                + decryptBtn
+                + '<button class="btn-sm btn-primary" onclick="openEditModal(' + db + ',\'' + escAttr(key) + '\')">编辑</button> '
+                + '<button class="btn-sm btn-danger"  onclick="deleteConfig(' + db + ',\'' + escAttr(key) + '\')">删除</button>'
+                + '</td>'
+                + '</tr>';
+        }).join('');
+
+        // 更新表头，增加 DB 和 Namespace/Env 列
+        var thead = document.querySelector('#configTable thead');
+        thead.innerHTML = '<tr>'
+            + '<th style="width:60px">DB</th>'
+            + '<th style="width:16%">Namespace / Env</th>'
+            + '<th style="width:18%">Key</th>'
+            + '<th style="width:12%">说明</th>'
+            + '<th style="width:16%">Value</th>'
+            + '<th style="width:7%">类型</th>'
+            + '<th style="width:6%">状态</th>'
+            + '<th style="width:9%">版本/时间</th>'
+            + '<th style="width:12%">操作</th>'
+            + '</tr>';
+    }
+
     function renderTable(configs, q) {
+        // 恢复标准表头（全局搜索会修改列结构）
+        var thead = document.querySelector('#configTable thead');
+        thead.innerHTML = '<tr>'
+            + '<th class="th-check"><input type="checkbox" id="checkAll" onchange="toggleCheckAll(this)" title="全选/取消"></th>'
+            + '<th style="width:16%">Namespace</th>'
+            + '<th style="width:18%">Key</th>'
+            + '<th style="width:14%">说明</th>'
+            + '<th style="width:18%">Value</th>'
+            + '<th style="width:7%">类型</th>'
+            + '<th style="width:6%">状态</th>'
+            + '<th style="width:9%">版本/时间</th>'
+            + '<th style="width:12%">操作</th>'
+            + '</tr>';
+
         const tbody = document.getElementById('configBody');
         if (!configs || configs.length === 0) {
             const hint = q ? '没有匹配 "' + escHtml(q) + '" 的配置' : '暂无配置';
