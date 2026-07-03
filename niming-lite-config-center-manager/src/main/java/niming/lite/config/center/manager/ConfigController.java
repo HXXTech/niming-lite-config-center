@@ -184,6 +184,116 @@ public class ConfigController {
         }
     }
 
+    /**
+     * 按配置 key 搜索配置（支持精确匹配和模糊匹配）。
+     * <p>
+     * 参数：
+     * <ul>
+     *   <li>{@code key}        — 搜索关键词（必填）；支持精确匹配或通配符（如 {@code *secret*}）</li>
+     *   <li>{@code db}         — 限定搜索的 Redis DB 编号（可选，不传则搜索所有业务 DB）</li>
+     *   <li>{@code namespace}  — 限定 namespace（可选，用于构建 key 前缀缩小范围）</li>
+     *   <li>{@code env}        — 限定环境（可选，配合 namespace 使用）</li>
+     * </ul>
+     * <p>
+     * 匹配规则：
+     * <ul>
+     *   <li>包含 {@code *} 通配符：按 SCAN 模式匹配（如 {@code *secret*}）</li>
+     *   <li>不含通配符：先尝试精确匹配（{@code namespace:env:key} 或 {@code namespace:key}），
+     *       同时做子串模糊搜索</li>
+     * </ul>
+     */
+    @GetMapping("/configs/search")
+    public ResponseEntity<Map<String, Object>> searchConfigs(
+            @RequestParam String key,
+            @RequestParam(required = false) Integer db,
+            @RequestParam(required = false) String namespace,
+            @RequestParam(required = false) String env) {
+        try {
+            if (key == null || key.trim().isEmpty()) {
+                return error("key 不能为空");
+            }
+            key = key.trim();
+
+            // 确定搜索的 DB 列表
+            List<Integer> searchDbs;
+            if (db != null) {
+                searchDbs = Collections.singletonList(parseDb(db));
+            } else {
+                searchDbs = new ArrayList<>(multiDbManager.getScanDbs());
+                searchDbs.remove(Integer.valueOf(0)); // 排除 DB0
+            }
+
+            // 构建 SCAN 模式
+            boolean hasWildcard = key.contains("*");
+            String scanPattern;
+            if (hasWildcard) {
+                // 用户自己指定了通配符模式
+                if (namespace != null && !namespace.isEmpty()) {
+                    String prefix = properties.buildKeyPrefix(namespace, env);
+                    scanPattern = prefix + key;
+                } else {
+                    scanPattern = key;
+                }
+            } else {
+                // 不含通配符：做子串模糊搜索
+                if (namespace != null && !namespace.isEmpty()) {
+                    String prefix = properties.buildKeyPrefix(namespace, env);
+                    scanPattern = prefix + "*" + key + "*";
+                } else {
+                    scanPattern = "*" + key + "*";
+                }
+            }
+
+            List<Map<String, Object>> configs = new ArrayList<>();
+
+            for (int searchDb : searchDbs) {
+                List<String> matchedKeys = multiDbManager.scanInDb(searchDb, scanPattern);
+                for (String fullKey : matchedKeys) {
+                    // 跳过非 String 类型
+                    String keyType = multiDbManager.typeOfKey(searchDb, fullKey);
+                    if (!"string".equals(keyType)) {
+                        continue;
+                    }
+                    String rawJson = multiDbManager.getFromDb(searchDb, fullKey);
+                    ConfigMeta meta;
+                    try {
+                        meta = ConfigMeta.parse(rawJson);
+                    } catch (Exception e) {
+                        meta = new ConfigMeta(rawJson, DataType.STRING, "⚠️ 旧格式", false);
+                    }
+                    Map<String, Object> view = buildConfigView(searchDb, fullKey, meta);
+
+                    // 附加 namespace 和 env 信息
+                    String resolvedEnv = properties.resolveEnvByDb(searchDb);
+                    view.put("env", resolvedEnv);
+                    // 从 key 中提取 namespace（第一段冒号前）
+                    if (fullKey.contains(":")) {
+                        view.put("namespace", fullKey.substring(0, fullKey.indexOf(':')));
+                        view.put("shortKey", fullKey.substring(fullKey.indexOf(':') + 1));
+                    } else {
+                        view.put("shortKey", fullKey);
+                    }
+
+                    configs.add(view);
+                }
+            }
+
+            configs.sort(Comparator
+                    .comparing((Map<String, Object> m) -> String.valueOf(m.getOrDefault("db", 0)))
+                    .thenComparing(m -> String.valueOf(m.get("key"))));
+
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("query", key);
+            result.put("pattern", scanPattern);
+            result.put("total", configs.size());
+            result.put("items", configs);
+            return ok(result);
+        } catch (Exception e) {
+            log.error("搜索配置失败, key={}", key, e);
+            return error("搜索配置失败: " + e.getMessage());
+        }
+    }
+
     // ── 配置写操作（需指定 db）───────────────────────────────────────────────
 
     /**
