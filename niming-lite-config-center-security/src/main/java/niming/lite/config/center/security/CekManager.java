@@ -361,6 +361,6 @@ public class CekManager {
     }
 
     private String buildCekKey(int version) {
-        return namespace + ":" + Constants.CEK_REDIS_KEY_PREFIX + version;
+        return namespace + ":" + version;
     }
 }

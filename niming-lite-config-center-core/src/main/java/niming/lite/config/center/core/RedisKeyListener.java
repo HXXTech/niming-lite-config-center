@@ -91,8 +91,8 @@ public class RedisKeyListener implements MessageListener {
             // 去掉 namespace 前缀，得到业务 Key
             String configKey = fullKey.substring(keyPrefix.length());
 
-            // 忽略 CEK 相关 Key 的变更通知
-            if (configKey.startsWith(Constants.CEK_REDIS_KEY_PREFIX)) {
+            // 忽略 CEK 相关 Key 的变更通知（CEK 迁移至注册 JSON 后此检查为防御性保留）
+            if (configKey.startsWith("cek:")) {
                 return;
             }
 

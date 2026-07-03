@@ -342,14 +342,24 @@ public class ConfigCenterAutoConfiguration
 
     @Bean
     @ConditionalOnMissingBean(name = "configCenterCekStore")
-    public RedisCekStore configCenterCekStore(
-            @Qualifier("configCenterRedisTemplate") StringRedisTemplate configCenterRedisTemplate) {
-        return new RedisCekStore(configCenterRedisTemplate);
+    public RegistrationCekStore configCenterCekStore(
+            @Qualifier("configCenterSystemRedisTemplate") StringRedisTemplate configCenterSystemRedisTemplate,
+            @Qualifier("configCenterObjectMapper") ObjectMapper configCenterObjectMapper,
+            @Qualifier("configCenterRedisConnectionFactory") RedisConnectionFactory configCenterRedisConnectionFactory) {
+        if (!(configCenterRedisConnectionFactory instanceof LettuceConnectionFactory)) {
+            throw new IllegalStateException(
+                    "配置中心初始化失败：不支持的 RedisConnectionFactory 类型 ["
+                    + configCenterRedisConnectionFactory.getClass().getName()
+                    + "]，无法获取业务 DB 编号。当前仅支持 LettuceConnectionFactory。");
+        }
+        int businessDb = ((LettuceConnectionFactory) configCenterRedisConnectionFactory).getDatabase();
+        return new RegistrationCekStore(configCenterSystemRedisTemplate,
+                configCenterObjectMapper, properties.getNamespace(), businessDb);
     }
 
     @Bean
     @ConditionalOnMissingBean
-    public CekManager cekManager(@Qualifier("configCenterCekStore") RedisCekStore configCenterCekStore) {
+    public CekManager cekManager(@Qualifier("configCenterCekStore") RegistrationCekStore configCenterCekStore) {
         // 客户端只读：不调用 initIfAbsent()。
         // CEK 的生成与初始化是管理端（ConfigController）的职责，
         // 客户端 Redis 账号仅有 read 权限，执行 SETNX 写操作会被 ACL 拒绝导致启动失败。

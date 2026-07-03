@@ -26,11 +26,26 @@ public final class Constants {
 
     // ---- CEK 存储 ----
 
-    /** CEK 在 Redis 中的 key 前缀，完整格式：{@code {namespace}:cek:{version}} */
-    public static final String CEK_REDIS_KEY_PREFIX = "cek:";
-
     /** CEK 轮换时最多回退的历史版本数量 */
     public static final int CEK_MAX_FALLBACK_VERSION_COUNT = 2;
+
+    // ---- 应用注册 ----
+
+    /** 应用准入记录 Key 前缀，完整格式: config-center:app:{namespace} */
+    public static final String APP_REG_KEY_PREFIX = "config-center:app:";
+
+    /** 系统 DB 索引（DB0 存储注册信息和 CEK） */
+    public static final int SYSTEM_DB_INDEX = 0;
+
+    /**
+     * 构建应用准入记录的 Redis key。
+     *
+     * @param namespace 命名空间
+     * @return 完整 Redis key，如 {@code config-center:app:mail-box}
+     */
+    public static String buildAppRegKey(String namespace) {
+        return APP_REG_KEY_PREFIX + namespace;
+    }
 
     /**
      * 获取默认本地缓存目录的绝对路径。

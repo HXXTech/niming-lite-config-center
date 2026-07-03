@@ -1,5 +1,6 @@
 package niming.lite.config.center.manager;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -38,19 +39,23 @@ public class ConfigController {
     private final AppAdminService appAdminService;
     private final NamespaceRegistry namespaceRegistry;
 
-    /** 按 "db:namespace" 缓存的 CekManager，避免跨 DB/namespace 解密时 CEK 找不到 */
+    /** 按 "ns:env" 缓存的 CekManager，避免同 namespace 下重复构建 */
     private final ConcurrentHashMap<String, CekManager> cekManagerCache = new ConcurrentHashMap<>();
+
+    private final ObjectMapper objectMapper;
 
     public ConfigController(@Qualifier("managerRedisTemplate") StringRedisTemplate redisTemplate,
                             MultiDbRedisManager multiDbManager,
                             ManagerProperties properties,
                             AppAdminService appAdminService,
-                            NamespaceRegistry namespaceRegistry) {
+                            NamespaceRegistry namespaceRegistry,
+                            ObjectMapper objectMapper) {
         this.redisTemplate = redisTemplate;
         this.multiDbManager = multiDbManager;
         this.properties = properties;
         this.appAdminService = appAdminService;
         this.namespaceRegistry = namespaceRegistry;
+        this.objectMapper = objectMapper;
     }
 
     // ── 上下文（namespace / env）切换 ─────────────────────────────────────────
@@ -229,7 +234,7 @@ public class ConfigController {
                 // 保证加密和解密使用同一个 CEK（避免跨 namespace/DB 时密钥不匹配）
                 String ns  = parseNsFromKey(key);
                 String env = parseEnvFromKey(key, db);
-                CekManager targetCekManager = getCekManagerForNamespace(db, ns, env);
+                CekManager targetCekManager = getCekManagerForNamespace(ns, env);
                 byte[] cek = null;
                 try {
                     cek = targetCekManager.getCurrentCek();
@@ -377,8 +382,8 @@ public class ConfigController {
                             try {
                                 String srcNs  = parseNsFromKey(srcKey);
                                 String srcEnv = properties.resolveEnvByDb(sourceDb);
-                                CekManager srcCekMgr  = getCekManagerForNamespace(sourceDb, srcNs, srcEnv);
-                                CekManager tgtCekMgr  = getCekManagerForNamespace(targetDb, targetNamespace, targetEnv);
+                                CekManager srcCekMgr  = getCekManagerForNamespace(srcNs, srcEnv);
+                                CekManager tgtCekMgr  = getCekManagerForNamespace(targetNamespace, targetEnv);
                                 byte[] tgtCek = null;
                                 try {
                                     String plainText = srcCekMgr.decryptWithFallback(cipherText);
@@ -468,7 +473,7 @@ public class ConfigController {
             Integer dbParam = body.containsKey("db") ? parseDb(body.get("db")) : null;
             int db = resolveTargetDb(dbParam, namespace, env);
 
-            CekManager targetCekManager = getCekManagerForNamespace(db, namespace, env);
+            CekManager targetCekManager = getCekManagerForNamespace(namespace, env);
             byte[] cek = null;
             try {
                 cek = targetCekManager.getCurrentCek();
@@ -515,7 +520,7 @@ public class ConfigController {
             }
 
             int db = resolveTargetDb(null, namespace, env);
-            CekManager targetCekManager = getCekManagerForNamespace(db, namespace, env);
+            CekManager targetCekManager = getCekManagerForNamespace(namespace, env);
             try {
                 String plainText = targetCekManager.decryptWithFallback(cipherText);
                 Map<String, Object> data = new LinkedHashMap<>();
@@ -557,7 +562,7 @@ public class ConfigController {
                 // 从 key 中提取 namespace + env，按 db+namespace+env 选对应 CekManager
                 String ns  = parseNsFromKey(key);
                 String env = parseEnvFromKey(key, db);
-                CekManager targetCekManager = getCekManagerForNamespace(db, ns, env);
+                CekManager targetCekManager = getCekManagerForNamespace(ns, env);
                 String plainText = targetCekManager.decryptWithFallback(cipherText);
                 Map<String, Object> data = new LinkedHashMap<>();
                 data.put("key", key);
@@ -593,7 +598,7 @@ public class ConfigController {
             // 保证加密和解密使用同一个 CEK（避免跨 namespace/DB 时密钥不匹配）
             String ns  = parseNsFromKey(key);
             String env = parseEnvFromKey(key, db);
-            CekManager targetCekManager = getCekManagerForNamespace(db, ns, env);
+            CekManager targetCekManager = getCekManagerForNamespace(ns, env);
             byte[] cek = null;
             try {
                 cek = targetCekManager.getCurrentCek();
@@ -649,7 +654,7 @@ public class ConfigController {
                 ? namespace.trim() : properties.getNamespace();
         String targetEnv = (env != null && !env.trim().isEmpty()) ? env.trim() : null;
         int targetDb = resolveTargetDb(db, targetNs, targetEnv);
-        CekManager targetCekManager = getCekManagerForNamespace(targetDb, targetNs, targetEnv);
+        CekManager targetCekManager = getCekManagerForNamespace(targetNs, targetEnv);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("db", targetDb);
         data.put("namespace", targetNs);
@@ -680,7 +685,7 @@ public class ConfigController {
                     ? String.valueOf(body.get("env")).trim() : null;
             Integer dbParam = (body != null && body.containsKey("db")) ? parseDb(body.get("db")) : null;
             int targetDb = resolveTargetDb(dbParam, targetNs, targetEnv);
-            CekManager targetCekManager = getCekManagerForNamespace(targetDb, targetNs, targetEnv);
+            CekManager targetCekManager = getCekManagerForNamespace(targetNs, targetEnv);
             targetCekManager.initIfAbsent();
             return ok("CEK 初始化完成，DB=" + targetDb + ", namespace=" + targetNs
                     + ", 版本: " + targetCekManager.getCurrentVersion());
@@ -718,7 +723,7 @@ public class ConfigController {
             Map<String, String> reEncryptedEntries = new LinkedHashMap<>();
             int reEncryptCount = 0;
             if (reEncrypt) {
-                CekManager oldCekManager = getCekManagerForNamespace(db, namespace, env);
+                CekManager oldCekManager = getCekManagerForNamespace(namespace, env);
                 String prefix = namespace + ":" + (env != null ? env + ":" : "");
                 List<String> encryptedKeys = multiDbManager.scanInDb(db, prefix + "*");
                 for (String fullKey : encryptedKeys) {
@@ -752,7 +757,7 @@ public class ConfigController {
             }
 
             // ── 2. 生成新版本 CEK 并写入 Redis ──
-            CekManager targetCekManager = getCekManagerForNamespace(db, namespace, env);
+            CekManager targetCekManager = getCekManagerForNamespace(namespace, env);
             int oldVersion = targetCekManager.getCurrentVersion();
             int newVersion = oldVersion + 1;
             targetCekManager.generateAndStoreCek(newVersion);
@@ -798,7 +803,7 @@ public class ConfigController {
             }
 
             // ── 4. 清除 cekManagerCache，下次重新构建 ──
-            String cacheKey = db + ":" + namespace + ":" + (env != null ? env : "");
+            String cacheKey = namespace + ":" + (env != null ? env : "");
             cekManagerCache.remove(cacheKey);
 
             log.info("CEK 轮转完成: namespace={}, env={}, db={}, {} -> {}, reEncrypt={}, reEncryptCount={}",
@@ -1553,14 +1558,13 @@ public class ConfigController {
         int version = properties.getCek().getCurrentVersion();
         for (Map.Entry<String, Integer> entry : envDbMap.entrySet()) {
             String env = entry.getKey();
-            int db = entry.getValue();
             try {
-                CekManager cm = getCekManagerForNamespace(db, namespace, env);
+                CekManager cm = getCekManagerForNamespace(namespace, env);
                 cm.initIfAbsent();
                 version = cm.getCurrentVersion();
-                log.info("CEK 初始化完成: namespace={}, env={}, db={}, version={}", namespace, env, db, version);
+                log.info("CEK 初始化完成: namespace={}, env={}, version={}", namespace, env, version);
             } catch (Exception e) {
-                log.warn("CEK 初始化失败: namespace={}, env={}, db={}, error={}", namespace, env, db, e.getMessage());
+                log.warn("CEK 初始化失败: namespace={}, env={}, error={}", namespace, env, e.getMessage());
             }
         }
         return version;
@@ -1580,44 +1584,17 @@ public class ConfigController {
      * @param env       目标环境（如 prod、staging），用于精确匹配 root.key 文件
      * @return 对应的 CekManager
      */
-    private CekManager getCekManagerForNamespace(int db, String namespace, String env) {
-        String cacheKey = db + ":" + namespace + ":" + (env != null ? env : "");
+    private CekManager getCekManagerForNamespace(String namespace, String env) {
+        String cacheKey = namespace + ":" + (env != null ? env : "");
         return cekManagerCache.computeIfAbsent(cacheKey, k -> {
-            // 按 namespace + env 解析对应的根密钥路径
             String rootKeyPath = properties.resolveRootKeyPath(namespace, env);
-            CekStore store = new MultiDbCekStoreAdapter(multiDbManager, db);
-            // 从 Redis 探测该 namespace 实际存在的最大 CEK 版本号，避免轮转后仍用配置默认值
-            int detectedVersion = detectMaxCekVersion(store, namespace,
-                    properties.getCek().getCurrentVersion());
+            RegistrationCekStore store = new RegistrationCekStore(redisTemplate, objectMapper, namespace, env);
+            int detectedVersion = store.getMaxVersion();
+            if (detectedVersion <= 0) {
+                detectedVersion = properties.getCek().getCurrentVersion();
+            }
             return new CekManager(store, namespace, detectedVersion, rootKeyPath);
         });
-    }
-
-    /**
-     * 探测指定 namespace 在 Redis 中实际存在的最大 CEK 版本号。
-     * <p>
-     * 从 {@code defaultVersion} 开始向上探测，直到找不到对应的 {@code {namespace}:cek:{v}} key 为止。
-     * 若 {@code defaultVersion} 本身不存在（全新 namespace），则直接返回 {@code defaultVersion}。
-     *
-     * @param store          目标 DB 的 CekStore
-     * @param namespace      目标 namespace
-     * @param defaultVersion 配置文件中的默认版本号（探测起点）
-     * @return 实际最大版本号
-     */
-    private int detectMaxCekVersion(CekStore store, String namespace, int defaultVersion) {
-        // 先确认 defaultVersion 是否存在，不存在说明是全新 namespace，直接返回
-        if (!store.exists(namespace + ":cek:" + defaultVersion)) {
-            return defaultVersion;
-        }
-        // 向上探测，找到最大已存在的版本
-        int version = defaultVersion;
-        while (store.exists(namespace + ":cek:" + (version + 1))) {
-            version++;
-        }
-        if (version != defaultVersion) {
-            log.info("检测到 namespace={} 的 CEK 已轮转，实际版本: {} -> {}", namespace, defaultVersion, version);
-        }
-        return version;
     }
 
     /**

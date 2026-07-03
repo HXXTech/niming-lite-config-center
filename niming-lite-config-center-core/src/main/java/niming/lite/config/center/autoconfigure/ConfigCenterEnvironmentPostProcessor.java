@@ -324,7 +324,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             try {
                 rawRedis = new RawRedisClient(cfg.redisHost, cfg.redisPort,
                         cfg.redisUsername, cfg.redisPassword, cfg.redisDb, cfg.eagerTimeoutMs);
-                rawCekDecryptor = new RawCekDecryptor(rawRedis, cfg.namespace, cfg.cekVersion);
+                rawCekDecryptor = new RawCekDecryptor(rawRedis, cfg.namespace, cfg.cekVersion, cfg.redisDb);
                 log.info("EagerValue 加载：Redis 原生连接成功 {}:{}/db{}",
                         cfg.redisHost, cfg.redisPort, cfg.redisDb);
             } catch (Exception e) {
@@ -602,6 +602,15 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             return buf;
         }
 
+        /** 切换到指定的 DB。 */
+        void select(int db) throws Exception {
+            sendCommand("SELECT", String.valueOf(db));
+            String selResp = readLine();
+            if (selResp == null || !selResp.startsWith(RESP_OK_PREFIX)) {
+                throw new Exception("Redis SELECT " + db + " 失败: " + selResp);
+            }
+        }
+
         /** 执行 GET key，返回值或 null（key 不存在） */
         String get(String key) throws Exception {
             sendCommand("GET", key);
@@ -678,14 +687,16 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         private final RawRedisClient rawRedis;
         private final String namespace;
         private final int currentVersion;
+        private final int businessDb;
 
         /** CEK 内存缓存，key = 版本号，value = 明文 CEK 字节（使用后清零） */
         private final Map<Integer, byte[]> cekCache = new HashMap<>(4);
 
-        RawCekDecryptor(RawRedisClient rawRedis, String namespace, int currentVersion) {
+        RawCekDecryptor(RawRedisClient rawRedis, String namespace, int currentVersion, int businessDb) {
             this.rawRedis = rawRedis;
             this.namespace = namespace;
             this.currentVersion = currentVersion;
+            this.businessDb = businessDb;
         }
 
         /**
@@ -733,10 +744,18 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 return cached;
             }
 
-            String storeKey = namespace + ":" + Constants.CEK_REDIS_KEY_PREFIX + version;
-            String cekCipherText = rawRedis.get(storeKey);
+            // 切换到 DB0 读取注册信息
+            rawRedis.select(Constants.SYSTEM_DB_INDEX);
+            String appKey = Constants.buildAppRegKey(namespace);
+            String rawJson = rawRedis.get(appKey);
+            // 切回业务 DB
+            rawRedis.select(businessDb);
+            if (rawJson == null) {
+                return null;
+            }
+            String cekCipherText = extractCekFromRegistrationJson(rawJson, version);
             if (cekCipherText == null) {
-                log.warn("EagerValue：CEK 版本 {} 在 Redis 中不存在，Key={}", version, storeKey);
+                log.warn("EagerValue：CEK 版本 {} 在注册 JSON 中不存在", version);
                 return null;
             }
 
@@ -771,6 +790,54 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 }
             }
             cekCache.clear();
+        }
+
+        /**
+         * 从 env-keyed Map + List&lt;CekEntry&gt; 格式的注册 JSON 中提取 CEK。
+         *
+         * <p>不引入 JSON 库，字符串解析，满足 EnvironmentPostProcessor 零依赖约束。
+         */
+        private String extractCekFromRegistrationJson(String json, int version) {
+            // 按 assignedDb 值找目标 env
+            String targetDbStr = "\"assignedDb\":" + businessDb;
+            int dbIdx = json.indexOf(targetDbStr);
+            if (dbIdx < 0) {
+                return null;
+            }
+            // 在 env 对象范围内找 "ceks" 数组
+            int envObjStart = json.indexOf('{', dbIdx);
+            if (envObjStart < 0) {
+                return null;
+            }
+            int ceksIdx = json.indexOf("\"ceks\"", envObjStart);
+            if (ceksIdx < 0) {
+                return null;
+            }
+            // 找 ceks 数组的 '['
+            int arrStart = json.indexOf('[', ceksIdx);
+            if (arrStart < 0) {
+                return null;
+            }
+            // 在 ceks 数组中找匹配 version 的条目
+            String versionKey = "\"version\":" + version;
+            int verIdx = json.indexOf(versionKey, arrStart);
+            if (verIdx < 0) {
+                return null;
+            }
+            // 从该条目中提取 cipherText
+            int ctIdx = json.indexOf("\"cipherText\"", verIdx);
+            if (ctIdx < 0) {
+                return null;
+            }
+            int valStart = json.indexOf('"', json.indexOf(':', ctIdx) + 1);
+            if (valStart < 0) {
+                return null;
+            }
+            int valEnd = json.indexOf('"', valStart + 1);
+            if (valEnd < 0) {
+                return null;
+            }
+            return json.substring(valStart + 1, valEnd);
         }
     }
 
