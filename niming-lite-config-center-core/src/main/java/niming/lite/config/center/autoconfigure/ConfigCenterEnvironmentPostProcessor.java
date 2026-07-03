@@ -59,6 +59,7 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
     private static final String RESP_BULK_PREFIX = "$";
     private static final String RESP_NIL = "$-1";
     private static final String JSON_ARRAY_START = "[";
+    private static final String JSON_OBJECT_START = "{";
     private static final String STAR = "*";
     private static final String CRLF = "\r\n";
 
@@ -992,57 +993,144 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         }
 
         /**
-         * 解析准入记录 JSON 数组，匹配 env 返回 assignedDb。
-         * JSON 格式：{@code [{"env":"test","assignedDb":5,"status":"active",...}, ...]}
+         * 解析准入记录 JSON，匹配 env 返回 assignedDb。
+         * <p>
+         * 支持两种 JSON 格式：
+         * <ul>
+         *   <li>数组格式（旧）：{@code [{"env":"test","assignedDb":5,"status":"active",...}, ...]}</li>
+         *   <li>对象格式（新，AppRegistration）：{@code {"prod":{"assignedDb":1,...},"staging":{"assignedDb":3,...}}}</li>
+         * </ul>
          *
          * @return assignedDb（>0），未匹配或已禁用时返回 -1
          */
         @SuppressWarnings("unchecked")
         private static int parseAssignedDb(String json, String env, String namespace, Logger log) {
             try {
-                // 轻量手写解析，避免在 EnvironmentPostProcessor 阶段引入 Jackson 依赖
-                // JSON 数组：[{...},{...}]
                 String trimmed = json.trim();
-                if (!trimmed.startsWith(JSON_ARRAY_START)) {
-                    log.warn("EagerValue：准入记录格式非 JSON 数组，namespace={}", namespace);
+                if (trimmed.startsWith(JSON_OBJECT_START)) {
+                    // ── 新格式：AppRegistration 对象 {"prod":{...},"staging":{...}} ──
+                    return parseAssignedDbFromObject(trimmed, env, namespace, log);
+                } else if (trimmed.startsWith(JSON_ARRAY_START)) {
+                    // ── 旧格式：JSON 数组 [{...},{...}] ──
+                    return parseAssignedDbFromArray(trimmed, env, namespace, log);
+                } else {
+                    log.warn("EagerValue：准入记录格式无法识别，namespace={}", namespace);
                     return -1;
                 }
-                // 按 "env" 字段逐段匹配，找到对应条目后提取 assignedDb
-                // 使用简单字符串解析，不依赖任何 JSON 库
-                String[] entries = splitJsonArray(trimmed);
-                Integer resolvedDb = null;
-                for (String entry : entries) {
-                    String entryEnv = extractJsonString(entry, "env");
-                    if (!env.equalsIgnoreCase(entryEnv)) {
-                        continue;
-                    }
-
-                    String status = extractJsonString(entry, "status");
-                    if ("disabled".equalsIgnoreCase(status)) {
-                        log.warn("EagerValue：应用 '{}' 在环境 '{}' 的准入已被禁用", namespace, env);
-                        return -1;
-                    }
-
-                    String dbStr = extractJsonNumber(entry, "assignedDb");
-                    if (dbStr == null) {
-                        log.warn("EagerValue：准入记录中缺少 assignedDb 字段，namespace={}, env={}", namespace, env);
-                        return -1;
-                    }
-                    int db = Integer.parseInt(dbStr);
-                    if (db == 0) {
-                        log.warn("EagerValue：assignedDb=0（系统保留库），namespace={}, env={}", namespace, env);
-                        return -1;
-                    }
-                    resolvedDb = db;
-                }
-                if (resolvedDb != null) {
-                    return resolvedDb;
-                }
-                log.warn("EagerValue：准入记录中未找到 env='{}' 的条目，namespace={}", env, namespace);
             } catch (Exception e) {
                 log.warn("EagerValue：解析准入记录失败，namespace={}, 原因: {}", namespace, e.getMessage());
             }
             return -1;
+        }
+
+        /**
+         * 从 AppRegistration 对象格式中解析 assignedDb。
+         * JSON 格式：{@code {"prod":{"assignedDb":1,"status":"active",...},"staging":{...}}}
+         */
+        private static int parseAssignedDbFromObject(String json, String env, String namespace, Logger log) {
+            // 按 env 名定位顶层 key，提取对应的值对象
+            String envEntry = extractEnvEntry(json, env);
+            if (envEntry == null) {
+                log.warn("EagerValue：准入记录中未找到 env='{}' 的条目，namespace={}", env, namespace);
+                return -1;
+            }
+
+            String status = extractJsonString(envEntry, "status");
+            if ("disabled".equalsIgnoreCase(status)) {
+                log.warn("EagerValue：应用 '{}' 在环境 '{}' 的准入已被禁用", namespace, env);
+                return -1;
+            }
+
+            String dbStr = extractJsonNumber(envEntry, "assignedDb");
+            if (dbStr == null) {
+                log.warn("EagerValue：准入记录中缺少 assignedDb 字段，namespace={}, env={}", namespace, env);
+                return -1;
+            }
+            int db = Integer.parseInt(dbStr);
+            if (db == 0) {
+                log.warn("EagerValue：assignedDb=0（系统保留库），namespace={}, env={}", namespace, env);
+                return -1;
+            }
+            return db;
+        }
+
+        /**
+         * 从旧格式 JSON 数组中解析 assignedDb。
+         * JSON 格式：{@code [{"env":"test","assignedDb":5,"status":"active",...}, ...]}
+         */
+        private static int parseAssignedDbFromArray(String json, String env, String namespace, Logger log) {
+            String[] entries = splitJsonArray(json);
+            Integer resolvedDb = null;
+            for (String entry : entries) {
+                String entryEnv = extractJsonString(entry, "env");
+                if (!env.equalsIgnoreCase(entryEnv)) {
+                    continue;
+                }
+
+                String status = extractJsonString(entry, "status");
+                if ("disabled".equalsIgnoreCase(status)) {
+                    log.warn("EagerValue：应用 '{}' 在环境 '{}' 的准入已被禁用", namespace, env);
+                    return -1;
+                }
+
+                String dbStr = extractJsonNumber(entry, "assignedDb");
+                if (dbStr == null) {
+                    log.warn("EagerValue：准入记录中缺少 assignedDb 字段，namespace={}, env={}", namespace, env);
+                    return -1;
+                }
+                int db = Integer.parseInt(dbStr);
+                if (db == 0) {
+                    log.warn("EagerValue：assignedDb=0（系统保留库），namespace={}, env={}", namespace, env);
+                    return -1;
+                }
+                resolvedDb = db;
+            }
+            if (resolvedDb != null) {
+                return resolvedDb;
+            }
+            log.warn("EagerValue：准入记录中未找到 env='{}' 的条目，namespace={}", env, namespace);
+            return -1;
+        }
+
+        /**
+         * 从 AppRegistration JSON 对象中，按 env 名称提取对应的顶层值对象字符串。
+         * <p>
+         * 例如 json = {@code {"prod":{"assignedDb":1,...},"staging":{...}}}，env = "prod"，
+         * 返回 {@code {"assignedDb":1,...}}。
+         */
+        private static String extractEnvEntry(String json, String env) {
+            String envKey = "\"" + env + "\"";
+            int keyIdx = json.indexOf(envKey);
+            if (keyIdx < 0) {
+                return null;
+            }
+
+            // 从 key 后找冒号
+            int colonIdx = json.indexOf(':', keyIdx + envKey.length());
+            if (colonIdx < 0) {
+                return null;
+            }
+
+            // 从冒号后找值的起始 '{'
+            int braceStart = json.indexOf('{', colonIdx + 1);
+            if (braceStart < 0) {
+                return null;
+            }
+
+            // 匹配大括号，提取完整值对象（需处理内部嵌套的对象/数组，包括 ceks 等字段）
+            int depth = 0;
+            for (int i = braceStart; i < json.length(); i++) {
+                char c = json.charAt(i);
+                if (c == '{') {
+                    depth++;
+                } else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        return json.substring(braceStart, i + 1);
+                    }
+                }
+            }
+            return null;
         }
 
         /**
