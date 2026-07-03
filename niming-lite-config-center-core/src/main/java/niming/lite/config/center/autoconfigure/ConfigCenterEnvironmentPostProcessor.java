@@ -1,5 +1,8 @@
 package niming.lite.config.center.autoconfigure;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import niming.lite.config.center.common.model.AppRegistration;
+import niming.lite.config.center.common.model.EnvInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.SpringApplication;
@@ -58,13 +61,10 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
     private static final String RESP_ERR_PREFIX = "-";
     private static final String RESP_BULK_PREFIX = "$";
     private static final String RESP_NIL = "$-1";
-    private static final String JSON_ARRAY_START = "[";
-    private static final String JSON_OBJECT_START = "{";
     private static final String STAR = "*";
     private static final String CRLF = "\r\n";
 
-    /** 负号字符，用于解析 JSON 负数 */
-    private static final char CHAR_MINUS = '-';
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final String RESP_GET_ERROR_PREFIX = "Redis GET 错误: ";
 
     @Override
@@ -754,7 +754,11 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
             if (rawJson == null) {
                 return null;
             }
-            String cekCipherText = extractCekFromRegistrationJson(rawJson, version);
+
+            // Jackson 反序列化 → AppRegistration → EnvInfo → CEK cipherText
+            AppRegistration registration = OBJECT_MAPPER.readValue(rawJson, AppRegistration.class);
+            EnvInfo envInfo = registration.findByAssignedDb(businessDb);
+            String cekCipherText = (envInfo != null) ? envInfo.getCek(version) : null;
             if (cekCipherText == null) {
                 log.warn("EagerValue：CEK 版本 {} 在注册 JSON 中不存在", version);
                 return null;
@@ -791,123 +795,6 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
                 }
             }
             cekCache.clear();
-        }
-
-        /**
-         * 从 env-keyed Map + List&lt;CekEntry&gt; 格式的注册 JSON 中提取 CEK。
-         *
-         * <p>不引入 JSON 库，字符串解析，满足 EnvironmentPostProcessor 零依赖约束。
-         * <p>
-         * 注意：实际 JSON 中 {@code ceks} 字段可能出现在 {@code assignedDb} 之前，
-         * 因此必须先通过大括号匹配定位完整的 env 对象，再在其中搜索 {@code ceks}，
-         * 否则会跳到相邻 env 对象中提取错误的 CEK。
-         */
-        private String extractCekFromRegistrationJson(String json, int version) {
-            // 1. 按 assignedDb 值定位目标 env
-            String targetDbStr = "\"assignedDb\":" + businessDb;
-            int dbIdx = json.indexOf(targetDbStr);
-            if (dbIdx < 0) {
-                return null;
-            }
-
-            // 2. 从 assignedDb 向前搜索，找到包含它的 env 对象的起始 '{'
-            int envObjStart = -1;
-            int depth = 0;
-            for (int i = dbIdx; i >= 0; i--) {
-                char c = json.charAt(i);
-                if (c == '}') {
-                    depth++;
-                } else if (c == '{') {
-                    if (depth == 0) {
-                        envObjStart = i;
-                        break;
-                    }
-                    depth--;
-                }
-            }
-            if (envObjStart < 0) {
-                return null;
-            }
-
-            // 3. 从 env 对象起始位置做大括号匹配，提取完整对象字符串
-            depth = 0;
-            String envObj = null;
-            for (int i = envObjStart; i < json.length(); i++) {
-                char c = json.charAt(i);
-                if (c == '{') {
-                    depth++;
-                } else if (c == '}') {
-                    depth--;
-                    if (depth == 0) {
-                        envObj = json.substring(envObjStart, i + 1);
-                        break;
-                    }
-                }
-            }
-            if (envObj == null) {
-                return null;
-            }
-
-            // 4. 在 env 对象内找 "ceks" 数组
-            int ceksIdx = envObj.indexOf("\"ceks\"");
-            if (ceksIdx < 0) {
-                return null;
-            }
-            int arrStart = envObj.indexOf('[', ceksIdx);
-            if (arrStart < 0) {
-                return null;
-            }
-
-            // 5. 在 ceks 数组中找匹配 version 的条目
-            String versionKey = "\"version\":" + version;
-            int verIdx = envObj.indexOf(versionKey, arrStart);
-            if (verIdx < 0) {
-                return null;
-            }
-
-            // 6. 从该条目中提取 cipherText
-            int ctIdx = envObj.indexOf("\"cipherText\"", verIdx);
-            if (ctIdx < 0) {
-                return null;
-            }
-            int valStart = envObj.indexOf('"', envObj.indexOf(':', ctIdx) + 1);
-            if (valStart < 0) {
-                return null;
-            }
-            int valEnd = envObj.indexOf('"', valStart + 1);
-            if (valEnd < 0) {
-                return null;
-            }
-
-            // JSON 反转义（cipherText 中 \/ 需还原为 /）
-            return unescapeJson(envObj.substring(valStart + 1, valEnd));
-        }
-
-        /**
-         * 基础 JSON 字符串反转义，处理常见转义序列。
-         */
-        private static String unescapeJson(String s) {
-            if (s.indexOf('\\') < 0) {
-                return s;
-            }
-            StringBuilder sb = new StringBuilder(s.length());
-            for (int i = 0; i < s.length(); i++) {
-                char c = s.charAt(i);
-                if (c == '\\' && i + 1 < s.length()) {
-                    char next = s.charAt(i + 1);
-                    switch (next) {
-                        case '/':  sb.append('/');  i++; continue;
-                        case '\\': sb.append('\\'); i++; continue;
-                        case '"':  sb.append('"');  i++; continue;
-                        case 'n':  sb.append('\n'); i++; continue;
-                        case 't':  sb.append('\t'); i++; continue;
-                        case 'r':  sb.append('\r'); i++; continue;
-                        default:   sb.append(c); continue;
-                    }
-                }
-                sb.append(c);
-            }
-            return sb.toString();
         }
     }
 
@@ -1064,222 +951,37 @@ public class ConfigCenterEnvironmentPostProcessor implements EnvironmentPostProc
         /**
          * 解析准入记录 JSON，匹配 env 返回 assignedDb。
          * <p>
-         * 支持两种 JSON 格式：
-         * <ul>
-         *   <li>数组格式（旧）：{@code [{"env":"test","assignedDb":5,"status":"active",...}, ...]}</li>
-         *   <li>对象格式（新，AppRegistration）：{@code {"prod":{"assignedDb":1,...},"staging":{"assignedDb":3,...}}}</li>
-         * </ul>
+         * 使用 Jackson 反序列化为 {@link AppRegistration} 强类型模型，
+         * 通过 {@code getEnv(env)} 直接获取对应环境的 {@link EnvInfo}。
          *
          * @return assignedDb（>0），未匹配或已禁用时返回 -1
          */
-        @SuppressWarnings("unchecked")
         private static int parseAssignedDb(String json, String env, String namespace, Logger log) {
             try {
-                String trimmed = json.trim();
-                if (trimmed.startsWith(JSON_OBJECT_START)) {
-                    // ── 新格式：AppRegistration 对象 {"prod":{...},"staging":{...}} ──
-                    return parseAssignedDbFromObject(trimmed, env, namespace, log);
-                } else if (trimmed.startsWith(JSON_ARRAY_START)) {
-                    // ── 旧格式：JSON 数组 [{...},{...}] ──
-                    return parseAssignedDbFromArray(trimmed, env, namespace, log);
-                } else {
-                    log.warn("EagerValue：准入记录格式无法识别，namespace={}", namespace);
+                AppRegistration registration = OBJECT_MAPPER.readValue(json, AppRegistration.class);
+                EnvInfo info = registration.getEnv(env);
+                if (info == null) {
+                    log.warn("EagerValue：准入记录中未找到 env='{}' 的条目，namespace={}", env, namespace);
                     return -1;
                 }
-            } catch (Exception e) {
-                log.warn("EagerValue：解析准入记录失败，namespace={}, 原因: {}", namespace, e.getMessage());
-            }
-            return -1;
-        }
-
-        /**
-         * 从 AppRegistration 对象格式中解析 assignedDb。
-         * JSON 格式：{@code {"prod":{"assignedDb":1,"status":"active",...},"staging":{...}}}
-         */
-        private static int parseAssignedDbFromObject(String json, String env, String namespace, Logger log) {
-            // 按 env 名定位顶层 key，提取对应的值对象
-            String envEntry = extractEnvEntry(json, env);
-            if (envEntry == null) {
-                log.warn("EagerValue：准入记录中未找到 env='{}' 的条目，namespace={}", env, namespace);
-                return -1;
-            }
-
-            String status = extractJsonString(envEntry, "status");
-            if ("disabled".equalsIgnoreCase(status)) {
-                log.warn("EagerValue：应用 '{}' 在环境 '{}' 的准入已被禁用", namespace, env);
-                return -1;
-            }
-
-            String dbStr = extractJsonNumber(envEntry, "assignedDb");
-            if (dbStr == null) {
-                log.warn("EagerValue：准入记录中缺少 assignedDb 字段，namespace={}, env={}", namespace, env);
-                return -1;
-            }
-            int db = Integer.parseInt(dbStr);
-            if (db == 0) {
-                log.warn("EagerValue：assignedDb=0（系统保留库），namespace={}, env={}", namespace, env);
-                return -1;
-            }
-            return db;
-        }
-
-        /**
-         * 从旧格式 JSON 数组中解析 assignedDb。
-         * JSON 格式：{@code [{"env":"test","assignedDb":5,"status":"active",...}, ...]}
-         */
-        private static int parseAssignedDbFromArray(String json, String env, String namespace, Logger log) {
-            String[] entries = splitJsonArray(json);
-            Integer resolvedDb = null;
-            for (String entry : entries) {
-                String entryEnv = extractJsonString(entry, "env");
-                if (!env.equalsIgnoreCase(entryEnv)) {
-                    continue;
-                }
-
-                String status = extractJsonString(entry, "status");
-                if ("disabled".equalsIgnoreCase(status)) {
+                if ("disabled".equalsIgnoreCase(info.getStatus())) {
                     log.warn("EagerValue：应用 '{}' 在环境 '{}' 的准入已被禁用", namespace, env);
                     return -1;
                 }
-
-                String dbStr = extractJsonNumber(entry, "assignedDb");
-                if (dbStr == null) {
+                Integer db = info.getAssignedDb();
+                if (db == null) {
                     log.warn("EagerValue：准入记录中缺少 assignedDb 字段，namespace={}, env={}", namespace, env);
                     return -1;
                 }
-                int db = Integer.parseInt(dbStr);
                 if (db == 0) {
                     log.warn("EagerValue：assignedDb=0（系统保留库），namespace={}, env={}", namespace, env);
                     return -1;
                 }
-                resolvedDb = db;
+                return db;
+            } catch (Exception e) {
+                log.warn("EagerValue：解析准入记录失败，namespace={}, 原因: {}", namespace, e.getMessage());
             }
-            if (resolvedDb != null) {
-                return resolvedDb;
-            }
-            log.warn("EagerValue：准入记录中未找到 env='{}' 的条目，namespace={}", env, namespace);
             return -1;
-        }
-
-        /**
-         * 从 AppRegistration JSON 对象中，按 env 名称提取对应的顶层值对象字符串。
-         * <p>
-         * 例如 json = {@code {"prod":{"assignedDb":1,...},"staging":{...}}}，env = "prod"，
-         * 返回 {@code {"assignedDb":1,...}}。
-         */
-        private static String extractEnvEntry(String json, String env) {
-            String envKey = "\"" + env + "\"";
-            int keyIdx = json.indexOf(envKey);
-            if (keyIdx < 0) {
-                return null;
-            }
-
-            // 从 key 后找冒号
-            int colonIdx = json.indexOf(':', keyIdx + envKey.length());
-            if (colonIdx < 0) {
-                return null;
-            }
-
-            // 从冒号后找值的起始 '{'
-            int braceStart = json.indexOf('{', colonIdx + 1);
-            if (braceStart < 0) {
-                return null;
-            }
-
-            // 匹配大括号，提取完整值对象（需处理内部嵌套的对象/数组，包括 ceks 等字段）
-            int depth = 0;
-            for (int i = braceStart; i < json.length(); i++) {
-                char c = json.charAt(i);
-                if (c == '{') {
-                    depth++;
-                } else if (c == '}') {
-                    depth--;
-                    if (depth == 0) {
-                        return json.substring(braceStart, i + 1);
-                    }
-                }
-            }
-            return null;
-        }
-
-        /**
-         * 将 JSON 数组字符串拆分为各元素字符串（浅层拆分，不递归处理嵌套对象）。
-         */
-        private static String[] splitJsonArray(String json) {
-            List<String> parts = new ArrayList<>();
-            int depth = 0;
-            int start = -1;
-            for (int i = 0; i < json.length(); i++) {
-                char c = json.charAt(i);
-                if (c == '{') {
-                    if (depth == 0) {
-                        start = i;
-                    }
-                    depth++;
-                } else if (c == '}') {
-                    depth--;
-                    if (depth == 0 && start >= 0) {
-                        parts.add(json.substring(start, i + 1));
-                        start = -1;
-                    }
-                }
-            }
-            return parts.toArray(new String[0]);
-        }
-
-        /**
-         * 从 JSON 对象字符串中提取指定字段的字符串值（简单实现，不处理转义）。
-         */
-        private static String extractJsonString(String json, String field) {
-            String pattern = "\"" + field + "\"";
-            int idx = json.indexOf(pattern);
-            if (idx < 0) {
-                return null;
-            }
-            int colon = json.indexOf(':', idx + pattern.length());
-            if (colon < 0) {
-                return null;
-            }
-            int quote1 = json.indexOf('"', colon + 1);
-            if (quote1 < 0) {
-                return null;
-            }
-            int quote2 = json.indexOf('"', quote1 + 1);
-            if (quote2 < 0) {
-                return null;
-            }
-            return json.substring(quote1 + 1, quote2);
-        }
-
-        /**
-         * 从 JSON 对象字符串中提取指定字段的数字值（字符串形式返回）。
-         */
-        private static String extractJsonNumber(String json, String field) {
-            String pattern = "\"" + field + "\"";
-            int idx = json.indexOf(pattern);
-            if (idx < 0) {
-                return null;
-            }
-            int colon = json.indexOf(':', idx + pattern.length());
-            if (colon < 0) {
-                return null;
-            }
-            // 跳过空白
-            int start = colon + 1;
-            while (start < json.length() && Character.isWhitespace(json.charAt(start))) {
-                start++;
-            }
-            if (start >= json.length()) {
-                return null;
-            }
-            int end = start;
-            while (end < json.length() && (Character.isDigit(json.charAt(end)) || json.charAt(end) == CHAR_MINUS)) {
-                end++;
-            }
-            if (end == start) {
-                return null;
-            }
-            return json.substring(start, end);
         }
     }
 }
