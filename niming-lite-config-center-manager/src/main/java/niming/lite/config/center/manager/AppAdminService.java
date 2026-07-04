@@ -750,6 +750,50 @@ public class AppAdminService {
         }
     }
 
+    // ── 批量删除 ──────────────────────────────────────────────────────────────
+
+    /**
+     * 批量删除应用准入记录。
+     * <p>
+     * 逐项调用 {@link #deleteApp}，汇总成功与失败结果。
+     *
+     * @param items 待删除条目列表，每项包含 {@code namespace}（必填）和 {@code env}（可选）
+     * @return 批量操作结果
+     */
+    public Map<String, Object> batchDeleteApps(List<Map<String, String>> items) {
+        if (items == null || items.isEmpty()) {
+            return fail("批量删除列表不能为空");
+        }
+        List<Map<String, Object>> succeeded = new ArrayList<>();
+        List<Map<String, Object>> failed = new ArrayList<>();
+        for (Map<String, String> item : items) {
+            String namespace = item.get("namespace");
+            String env = item.get("env");
+            Map<String, Object> result = deleteApp(namespace, env);
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("namespace", namespace);
+            entry.put("env", env);
+            if (Boolean.TRUE.equals(result.get("success"))) {
+                entry.put("deletedEnvs", result.get("data") instanceof Map
+                        ? ((Map<?, ?>) result.get("data")).get("deletedEnvs") : null);
+                succeeded.add(entry);
+            } else {
+                entry.put("reason", result.get("message"));
+                failed.add(entry);
+            }
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("succeeded", succeeded);
+        data.put("failed", failed);
+        data.put("totalSuccess", succeeded.size());
+        data.put("totalFailed", failed.size());
+        String msg = "批量删除完成：成功 " + succeeded.size() + " 项";
+        if (!failed.isEmpty()) {
+            msg += "，失败 " + failed.size() + " 项";
+        }
+        return ok(msg, data);
+    }
+
     // ── 工具方法 ──────────────────────────────────────────────────────────────
 
     /** 通知 NamespaceRegistry 刷新映射（注册/删除/启禁成功后调用） */
