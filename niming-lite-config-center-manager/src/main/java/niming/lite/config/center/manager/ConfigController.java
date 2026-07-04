@@ -392,6 +392,70 @@ public class ConfigController {
         }
     }
 
+    // ── 批量删除配置 ──────────────────────────────────────────────────────────
+
+    /**
+     * 批量删除配置。
+     * <p>
+     * 请求体：
+     * <pre>
+     * {
+     *   "db":   1,                                  // 目标 DB（不能为 0）
+     *   "keys": ["ns:env:key1", "ns:env:key2"]      // 完整 key 列表
+     * }
+     * </pre>
+     * 返回每条 key 的删除结果。
+     */
+    @PostMapping("/configs/batch-delete")
+    @SuppressWarnings("unchecked")
+    public ResponseEntity<Map<String, Object>> batchDeleteConfigs(@RequestBody Map<String, Object> body) {
+        try {
+            int db = parseDb(body.get("db"));
+            if (db == 0) {
+                return error("DB0 为系统保留库，不允许删除业务配置");
+            }
+            Object keysObj = body.get("keys");
+            if (!(keysObj instanceof List)) {
+                return error("缺少 keys 字段或格式不正确");
+            }
+            List<?> rawKeys = (List<?>) keysObj;
+            if (rawKeys.isEmpty()) {
+                return error("待删除 key 列表不能为空");
+            }
+            List<Map<String, Object>> succeeded = new java.util.ArrayList<>();
+            List<Map<String, Object>> failed = new java.util.ArrayList<>();
+            for (Object kObj : rawKeys) {
+                String key = String.valueOf(kObj).trim();
+                try {
+                    boolean deleted = multiDbManager.deleteFromDb(db, key);
+                    if (deleted) {
+                        Map<String, Object> item = new java.util.LinkedHashMap<>();
+                        item.put("key", key);
+                        succeeded.add(item);
+                    } else {
+                        Map<String, Object> item = new java.util.LinkedHashMap<>();
+                        item.put("key", key);
+                        item.put("reason", "配置不存在");
+                        failed.add(item);
+                    }
+                } catch (Exception e) {
+                    Map<String, Object> item = new java.util.LinkedHashMap<>();
+                    item.put("key", key);
+                    item.put("reason", e.getMessage());
+                    failed.add(item);
+                }
+            }
+            Map<String, Object> data = new java.util.LinkedHashMap<>();
+            data.put("succeeded", succeeded);
+            data.put("failed", failed);
+            data.put("totalSuccess", succeeded.size());
+            data.put("totalFailed", failed.size());
+            return ok(data);
+        } catch (Exception e) {
+            return error("批量删除配置失败: " + e.getMessage());
+        }
+    }
+
     // ── 批量复制 ──────────────────────────────────────────────────────────────
 
     /**
