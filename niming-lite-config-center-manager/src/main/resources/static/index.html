@@ -443,14 +443,12 @@
                 <div style="background:#fff;border:1px solid #e8eaed;border-radius:8px;padding:20px">
                     <div style="display:flex;align-items:center;margin-bottom:14px">
                         <span style="font-size:14px;font-weight:600;color:#2c3e50">📋 已注册应用</span>
-                        <button id="batchDeleteBtn" class="btn-sm btn-danger" style="margin-left:auto;display:none" onclick="adminBatchDelete()">批量删除</button>
-                        <button class="btn-sm btn-default" style="margin-left:6px" onclick="adminLoadApps()">刷新</button>
+                        <button class="btn-sm btn-default" style="margin-left:auto" onclick="adminLoadApps()">刷新</button>
                     </div>
                     <div class="table-wrap">
                         <table id="adminAppTable">
                             <thead>
                                 <tr>
-                                    <th style="width:30px"><input type="checkbox" id="adminSelectAll" onchange="adminToggleSelectAll(this)" title="全选"></th>
                                     <th>Namespace</th>
                                     <th style="width:60px">DB</th>
                                     <th style="width:100px">环境</th>
@@ -462,7 +460,7 @@
                                 </tr>
                             </thead>
                             <tbody id="adminAppBody">
-                                <tr><td colspan="9" class="table-placeholder">点击「刷新」加载应用列表</td></tr>
+                                <tr><td colspan="8" class="table-placeholder">点击「刷新」加载应用列表</td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -1853,18 +1851,17 @@
 
     async function adminLoadApps() {
         const tbody = document.getElementById('adminAppBody');
-        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:#aaa">加载中...</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#aaa">加载中...</td></tr>';
         try {
             const res  = await fetch('/api/admin/app/list');
             const json = await res.json();
             if (!json.success) {
-                tbody.innerHTML = '<tr><td colspan="9" style="color:#e74c3c;text-align:center">' + escHtml(json.message || '加载失败') + '</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="8" style="color:#e74c3c;text-align:center">' + escHtml(json.message || '加载失败') + '</td></tr>';
                 return;
             }
             const apps = (json.data && json.data.items) ? json.data.items : [];
             if (apps.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:#aaa">暂无注册应用</td></tr>';
-                adminUpdateBatchBtn();
+                tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#aaa">暂无注册应用</td></tr>';
                 return;
             }
             tbody.innerHTML = apps.map(function(app) {
@@ -1885,15 +1882,7 @@
                 } else {
                     rootKeyCell = '<span style="color:#aaa">✘</span>';
                 }
-                // 仅 disabled 状态的行可勾选删除
-                var checkboxCell;
-                if (!isActive) {
-                    checkboxCell = '<input type="checkbox" class="admin-row-cb" data-ns="' + escAttr(app.namespace) + '" data-env="' + escAttr(app.env || '') + '" onchange="adminUpdateBatchBtn()">';
-                } else {
-                    checkboxCell = '';
-                }
                 return '<tr>'
-                    + '<td style="text-align:center">' + checkboxCell + '</td>'
                     + '<td>' + escHtml(app.namespace  || '') + '</td>'
                     + '<td>' + escHtml(String(app.assignedDb !== undefined ? app.assignedDb : '')) + '</td>'
                     + '<td>' + escHtml(app.env || '') + '</td>'
@@ -1904,9 +1893,8 @@
                     + '<td style="white-space:nowrap">' + toggleBtn + cekBtn + '</td>'
                     + '</tr>';
             }).join('');
-            adminUpdateBatchBtn();
         } catch (e) {
-            tbody.innerHTML = '<tr><td colspan="9" style="color:#e74c3c;text-align:center">网络错误: ' + escHtml(e.message) + '</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="8" style="color:#e74c3c;text-align:center">网络错误: ' + escHtml(e.message) + '</td></tr>';
         }
     }
 
@@ -1927,65 +1915,6 @@
                 adminLoadApps();
             } else {
                 showToast('删除失败: ' + (json.message || ''), 'error');
-            }
-        } catch (e) {
-            showToast('网络错误: ' + e.message, 'error');
-        }
-    }
-
-    /** 根据已勾选数量更新批量删除按钮的显示与文字 */
-    function adminUpdateBatchBtn() {
-        var cbs = document.querySelectorAll('.admin-row-cb:checked');
-        var btn = document.getElementById('batchDeleteBtn');
-        var selectAll = document.getElementById('adminSelectAll');
-        var allCbs = document.querySelectorAll('.admin-row-cb');
-        if (cbs.length > 0) {
-            btn.style.display = '';
-            btn.textContent = '批量删除 (' + cbs.length + ')';
-        } else {
-            btn.style.display = 'none';
-        }
-        // 更新全选复选框状态
-        if (selectAll) {
-            selectAll.checked = allCbs.length > 0 && cbs.length === allCbs.length;
-        }
-    }
-
-    /** 全选 / 取消全选 */
-    function adminToggleSelectAll(el) {
-        var cbs = document.querySelectorAll('.admin-row-cb');
-        cbs.forEach(function(cb) { cb.checked = el.checked; });
-        adminUpdateBatchBtn();
-    }
-
-    /** 批量删除已勾选的应用 */
-    async function adminBatchDelete() {
-        var cbs = document.querySelectorAll('.admin-row-cb:checked');
-        if (cbs.length === 0) return;
-        var items = [];
-        var labels = [];
-        cbs.forEach(function(cb) {
-            var ns = cb.getAttribute('data-ns');
-            var env = cb.getAttribute('data-env');
-            items.push({ namespace: ns, env: env || null });
-            labels.push(ns + (env ? '/' + env : ''));
-        });
-        if (!confirm('确认批量删除以下 ' + items.length + ' 条记录？\n\n' + labels.join('\n') + '\n\n此操作不可恢复。')) return;
-        try {
-            var res  = await fetch('/api/admin/app/batch-delete', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ items: items })
-            });
-            var json = await res.json();
-            if (json.success) {
-                var d = json.data || {};
-                var msg = '批量删除完成：成功 ' + (d.totalSuccess || 0) + ' 项';
-                if (d.totalFailed > 0) msg += '，失败 ' + d.totalFailed + ' 项';
-                showToast(msg, d.totalFailed > 0 ? 'warning' : 'success');
-                adminLoadApps();
-            } else {
-                showToast('批量删除失败: ' + (json.message || ''), 'error');
             }
         } catch (e) {
             showToast('网络错误: ' + e.message, 'error');

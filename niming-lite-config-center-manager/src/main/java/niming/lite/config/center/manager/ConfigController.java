@@ -1678,40 +1678,6 @@ public class ConfigController {
     // ── root.key 导出 ─────────────────────────────────────────────────────────
 
     /**
-     * 批量删除应用准入记录（仅允许删除 disabled 状态的条目）。
-     * <p>
-     * 请求体字段：{@code items}（必填），数组，每项包含 {@code namespace}（必填）和 {@code env}（可选）。
-     */
-    @PostMapping("/admin/app/batch-delete")
-    @SuppressWarnings("unchecked")
-    public ResponseEntity<Map<String, Object>> batchDeleteApps(@RequestBody Map<String, Object> body) {
-        try {
-            Object itemsObj = body.get("items");
-            if (!(itemsObj instanceof List)) {
-                return error("缺少 items 字段或格式不正确");
-            }
-            List<Map<String, String>> items = new java.util.ArrayList<>();
-            for (Object o : (List<?>) itemsObj) {
-                if (o instanceof Map) {
-                    Map<?, ?> m = (Map<?, ?>) o;
-                    Map<String, String> item = new java.util.LinkedHashMap<>();
-                    item.put("namespace", m.get("namespace") != null ? String.valueOf(m.get("namespace")).trim() : null);
-                    item.put("env", m.get("env") != null ? String.valueOf(m.get("env")).trim() : null);
-                    items.add(item);
-                }
-            }
-            Map<String, Object> result = appAdminService.batchDeleteApps(items);
-            if (Boolean.TRUE.equals(result.get("success"))) {
-                return ok(result.get("data") != null ? result.get("data") : result.get("message"));
-            } else {
-                return error(String.valueOf(result.get("message")));
-            }
-        } catch (Exception e) {
-            return error("批量删除应用失败: " + e.getMessage());
-        }
-    }
-
-    /**
      * 导出指定应用某个 env 的 root.key 文件。
      * <p>
      * 请求参数：{@code namespace}（必填）、{@code env}（必填）。
