@@ -1,3 +1,49 @@
+# ============================================================
+# niming-lite-config-center · .gitignore
+# 重点：任何私钥、凭据、本地环境覆盖文件都必须被忽略。
+# ============================================================
 
-# Maven build output
+# ---------- 安全：私钥 / 凭据 ----------
+keys/
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+.env
+*.env
+.env.*
+application-local.yaml
+application-local.yml
+application-*.yaml
+application-*.yml
+secrets/
+credentials/
+
+# ---------- Maven / Java 构建产物 ----------
 target/
+*.class
+*.jar
+!**/src/**/*.jar
+*.war
+*.ear
+
+# ---------- IDE ----------
+.idea/
+*.iml
+*.ipr
+*.iws
+.settings/
+.classpath
+.project
+.vscode/
+.factorypath
+
+# ---------- 日志 / 临时 ----------
+*.log
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+.cache/

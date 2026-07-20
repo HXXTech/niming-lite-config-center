@@ -1,0 +1,20 @@
+# niming-lite-config-center · manager 配置
+#
+# 安全约定：
+#   - 敏感字段一律通过环境变量注入，绝不在此文件硬编码真实凭据。
+#   - 推荐在 CI / GitHub Actions 中配置 Secrets（REDIS_HOST / REDIS_PORT /
+#     REDIS_USERNAME / REDIS_PASSWORD），运行时由容器或进程环境提供。
+#   - 本地开发可复制本文件为 application-local.yaml 并填写实际值，
+#     该文件已被 .gitignore 忽略，不会进入版本库。
+#
+# 占位符语法 ${ENV:default}：环境变量缺失时使用默认值。
+
+niming:
+  lite:
+    config:
+      center:
+        # Redis 连接配置（核心模块 ConfigCenterEnvironmentPostProcessor 读取以下 4 项）
+        redis-host: ${REDIS_HOST:localhost}
+        redis-port: ${REDIS_PORT:6379}
+        redis-username: ${REDIS_USERNAME:}
+        redis-password: ${REDIS_PASSWORD:}
