@@ -172,6 +172,22 @@ java -jar niming-lite-config-center-manager-1.0.0.jar \
 - **健康检查**：引入 `spring-boot-starter-actuator` 后访问 `/actuator/health`，Redis 不可用时状态为 `DEGRADED` 并附降级原因。
 - **审计日志**：独立 Logger `niming.lite.config.center.audit`，加密配置值显示为 `[REDACTED]`，仅值真正变化时记录。
 
+## 与其他配置中心对比
+
+niming-lite-config-center 以 **Redis 为唯一强依赖**，专注配置管理（不做服务发现）。与 Apollo / Nacos / Consul / Spring Cloud Config / 云厂商 Nacos 相比：
+
+| 维度 | nlc | 主流方案 |
+| --- | --- | --- |
+| 部署形态 | **1 个 Manager 进程 + 1 个 Redis** | Apollo 9+ 节点 / Nacos 3 节点 + MySQL / Consul 3~5 节点 |
+| 配置加密 | 原生 **CEK + RootKey**，默认开启、客户端只读 | Nacos/Apollo 支持（需接插件/加密组件） |
+| 复杂类型 | `@EagerValue` 原生支持 POJO/List/Map | 多数需自行反序列化 |
+| 经济成本（年） | **¥0~3,000**（已有 Redis 近乎零增量） | 云 Nacos ≈ ¥1.9~2.6 万；自托管更高 |
+| 厂商锁定 | 无（完全自托管、可私有化） | 云托管版强锁定 |
+
+**核心优势**：极致轻量（仅依赖 Redis）、经济成本最低（约为云 Nacos 的 1/10~1/20）、原生加密默认开启、零侵入注解客户端、无厂商锁定。
+
+> 完整对比（架构速览、功能矩阵、运维与经济成本、选型建议、本地部署）见 [配置中心对比分析.md](配置中心对比分析.md)。
+
 ## 兼容性
 
 | 项 | 要求 |
