@@ -205,4 +205,4 @@ mvn clean package
 
 ## 许可证
 
-许可证待补充。
+本项目采用 [Apache License 2.0](LICENSE)。
