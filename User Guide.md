@@ -7,21 +7,21 @@
 ```xml
 <!-- 核心 Starter（业务服务引入） -->
 <dependency>
-    <groupId>study.niming</groupId>
+    <groupId>niming</groupId>
     <artifactId>niming-lite-config-center-core</artifactId>
     <version>1.0.0</version>
 </dependency>
 
 <!-- 安全模块（core 已自动依赖，无需单独引入） -->
 <dependency>
-    <groupId>study.niming</groupId>
+    <groupId>niming</groupId>
     <artifactId>niming-lite-config-center-security</artifactId>
     <version>1.0.0</version>
 </dependency>
 
 <!-- 安全工具模块（仅管理后台或运维工具工程按需引入，业务服务不要引入） -->
 <dependency>
-    <groupId>study.niming</groupId>
+    <groupId>niming</groupId>
     <artifactId>niming-lite-config-center-security-tool</artifactId>
     <version>1.0.0</version>
 </dependency>
@@ -39,7 +39,7 @@
 
 ```xml
 <dependency>
-    <groupId>study.niming</groupId>
+    <groupId>niming</groupId>
     <artifactId>niming-lite-config-center-core</artifactId>
     <version>1.0.0</version>
 </dependency>
@@ -415,7 +415,7 @@ public class PayService {
 
 ```bash
 java -cp niming-lite-config-center-security-1.0.0.jar \
-  study.niming.lite.config.center.security.tool.RootKeyGenTool \
+  niming.lite.config.center.security.tool.RootKeyGenTool \
   --output /secure/root.key
 ```
 
@@ -441,7 +441,54 @@ python3 -c "import os; open(os.path.expanduser('~/.niming-lite-config-center/roo
 chmod 400 ~/.niming-lite-config-center/root.key
 ```
 
-### 5.2 第二步：配置根密钥路径
+### 5.2 第二步：配置根密钥
+
+`RootKeyLoader` 支持多种密钥来源，按以下优先级自动查找：
+
+| 优先级 | 来源 | 适用场景 |
+|--------|------|----------|
+| 1 | Docker Secret `/run/secrets/root-key` | 容器化部署（推荐） |
+| 2 | JVM 参数 `-Dconfig.root.key.path=` | 本地开发、非容器部署 |
+| 3 | 默认路径 `/secure/root.key` | 兜底 |
+
+#### 方式一：Docker Secret（容器化部署推荐）
+
+通过 Docker Compose 或 K8s Secret 将密钥文件挂载到容器内的 `/run/secrets/root-key`，应用启动时自动探测，**启动参数中无需传递任何密钥路径**，`ps aux` 和 `docker inspect` 均无法看到密钥信息。
+
+**docker-compose.yml 示例**：
+
+```yaml
+services:
+  your-app:
+    image: your-app:latest
+    secrets:
+      - root-key
+    # ... 其他配置
+
+secrets:
+  root-key:
+    file: ./keys/root.key   # 宿主机上的密钥文件路径
+```
+
+启动命令：
+
+```bash
+docker compose up -d
+```
+
+> **安全提示**：Docker Secret 以 tmpfs（内存文件系统）方式挂载，不落容器镜像层，容器停止后密钥自动消失。密钥文件仅存放在宿主机，永远不会被打进 Docker 镜像。
+
+如果使用 namespace 隔离模式（每个应用独立密钥），可以在 docker-compose.yml 中按 `{namespace}-root-key` 命名挂载：
+
+```yaml
+secrets:
+  mail-box-root-key:
+    file: ./keys/mail-box-root.key
+  other-app-root-key:
+    file: ./keys/other-app-root.key
+```
+
+#### 方式二：JVM 参数（本地开发）
 
 在启动参数中指定根密钥路径（**必须作为 JVM 参数，放在 `-jar` 之前**）：
 
@@ -449,7 +496,7 @@ chmod 400 ~/.niming-lite-config-center/root.key
 java -Dconfig.root.key.path=/secure/root.key -jar your-app.jar
 ```
 
-> **注意**：`-Dconfig.root.key.path` 必须是 JVM 参数（`-D` 前缀），不能作为 Spring 参数（`--` 前缀）传入。若路径未指定或文件不存在，加密/解密接口将返回 400 错误。
+> **注意**：`-Dconfig.root.key.path` 必须是 JVM 参数（`-D` 前缀），不能作为 Spring 参数（`--` 前缀）传入。若所有候选路径均不存在，加密/解密接口将返回错误。
 
 ### 5.3 第三步：加密配置值
 
@@ -462,7 +509,7 @@ java -Dconfig.root.key.path=/secure/root.key -jar your-app.jar
 export CONFIG_PLAIN_VALUE="your-secret-value"
 
 java -cp niming-lite-config-center-security-1.0.0.jar \
-  study.niming.lite.config.center.security.tool.ConfigEncryptTool \
+  niming.lite.config.center.security.tool.ConfigEncryptTool \
   --root-key-path /secure/root.key \
   --value-env CONFIG_PLAIN_VALUE \
   --namespace my-app \
@@ -513,7 +560,7 @@ private volatile String alipaySecretKey;
 
 ```bash
 java -cp niming-lite-config-center-security-1.0.0.jar \
-  study.niming.lite.config.center.security.tool.CekRotateTool \
+  niming.lite.config.center.security.tool.CekRotateTool \
   --root-key-path /secure/root.key \
   --redis-host 127.0.0.1 \
   --redis-port 6379 \
@@ -620,10 +667,10 @@ java -jar niming-lite-config-center-manager-1.0.0.jar \
      --niming.lite.config.center.redis-port=6379 \
      --niming.lite.config.center.namespace=default \
      --niming.lite.config.center.env=prod \
-     --niming.lite.config.center.root-key-dir=/secure/keys
+     --niming.lite.config.center.namespace-root-key-dir=/secure/keys
 ```
 
-> **重要**：管理端使用 `root-key-dir` 指定密钥目录，目录下按 `{namespace}-{env}-root.key` 命名规则存放各应用的密钥文件。
+> **重要**：管理端使用 `namespace-root-key-dir` 指定密钥目录，目录下按 `{namespace}-{env}-root.key` 命名规则存放各应用的密钥文件。
 
 启动后访问 [http://localhost:8081](http://localhost:8081) 打开管理界面。
 
@@ -646,7 +693,7 @@ niming:
         namespace: default
         env: prod
         # 密钥目录：管理端按 {namespace}-{env}-root.key 在此目录下查找密钥文件
-        root-key-dir: /secure/keys
+        namespace-root-key-dir: /secure/keys
         # 各环境对应的 Redis DB 列表（管理端内部使用）。
         # 管理端在注册新应用时，根据此映射为应用分配 assignedDb，并将准入记录
         # 写入 Redis DB0（Key: config-center:app:{namespace}）。
@@ -1008,7 +1055,7 @@ A：确认 `@EagerValue` 字段所在类与 Spring Boot 主类在同一包或子
 
 **Q：加密配置解密失败**
 
-A：检查以下几点：① 管理端 `root-key-dir` 是否已配置，目录下是否存在 `{namespace}-{env}-root.key` 文件；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 `env` 的 `assignedDb` 是否正确，DB 分配错误会导致管理端在错误的 DB 下查找配置；③ `niming.lite.config.center.cek.current-version` 是否与 Redis 中的 CEK 版本一致。管理后台支持 `decryptWithFallback`，会自动尝试当前版本及前两个旧版本 CEK，若仍失败则说明 CEK 本身已损坏，需重新生成 CEK 并重新加密配置。
+A：检查以下几点：① 管理端 `namespace-root-key-dir` 是否已配置，目录下是否存在 `{namespace}-{env}-root.key` 文件；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 `env` 的 `assignedDb` 是否正确，DB 分配错误会导致管理端在错误的 DB 下查找配置；③ `niming.lite.config.center.cek.current-version` 是否与 Redis 中的 CEK 版本一致。管理后台支持 `decryptWithFallback`，会自动尝试当前版本及前两个旧版本 CEK，若仍失败则说明 CEK 本身已损坏，需重新生成 CEK 并重新加密配置。
 
 **Q：管理后台显示应用始终离线**
 
@@ -1016,7 +1063,7 @@ A：在线判断需要同时满足两个条件：注册记录中 `online` 字段
 
 **Q：管理端加密/解密接口返回「根密钥文件不存在」**
 
-A：管理端使用 `root-key-dir` + `{namespace}-{env}-root.key` 命名规则定位密钥文件。请检查：① 管理端 `application.yml` 中 `root-key-dir` 是否已配置且目录存在；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 `env` 的 `assignedDb` 是否正确，DB 分配错误会导致管理端用错误的 `env` 拼接文件名；③ keys 目录下是否存在 `{namespace}-{env}-root.key` 文件（如 `mail-box-dev-root.key`）。
+A：管理端使用 `namespace-root-key-dir` + `{namespace}-{env}-root.key` 命名规则定位密钥文件。请检查：① 管理端 `application.yml` 中 `namespace-root-key-dir` 是否已配置且目录存在；② DB0 中该应用的准入记录（`config-center:app:{namespace}`）里对应 `env` 的 `assignedDb` 是否正确，DB 分配错误会导致管理端用错误的 `env` 拼接文件名；③ keys 目录下是否存在 `{namespace}-{env}-root.key` 文件（如 `mail-box-dev-root.key`）。
 
 **Q：保存 JSON 类型配置时报错**
 
@@ -1081,8 +1128,8 @@ A：在配置列表中，加密类型的配置行会显示「查看明文」按�
 - 所有使用 `@ConfigValue` 的字段必须声明为 `volatile`（含 `encrypted = true` 的加密配置字段）
 - `@EagerValue` 支持 `String` 及复合对象（POJO、`List`、`Map` 等）类型字段；`String` 类型字段本身不会被注入值，实际值通过 `@Value("${key}")` 从 Environment 读取；复合对象类型字段会被直接注入
 - 审计日志只在配置值真正发生变化时才写入；JSON 类型配置通过 `JsonNode.equals` 做语义比较，复合对象先序列化为 JSON 再比较，消除字段顺序差异导致的误判
-- 根密钥文件不得提交到代码仓库，建议通过密钥管理系统（KMS）或 Secret 管理工具分发
-- Redis 密码、根密钥路径等敏感信息不得明文写入配置文件，应通过环境变量注入
+- 根密钥文件不得提交到代码仓库，建议通过 Docker Secret、K8s Secret 或密钥管理系统（KMS）分发
+- Redis 密码、根密钥等敏感信息不得明文写入配置文件；容器化部署推荐通过 Docker Secret 注入（密钥自动挂载到 `/run/secrets/`，启动参数中不暴露任何路径），非容器环境可通过环境变量或 JVM 参数传入
 - `@EagerValue` 适用于连接类配置（数据库、Redis、MQ 等），普通业务配置使用 `@ConfigValue`
 - CEK 轮换建议在业务低峰期执行，轮换期间保持旧版本 CEK 至少 24 小时后再删除
 - 配置中心使用独立的 Redis 连接工厂，与宿主工程的 Redis 连接互不干扰

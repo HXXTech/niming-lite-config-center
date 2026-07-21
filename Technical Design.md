@@ -2,7 +2,7 @@
 
 **项目名称**：niming-lite-config-center  
 **版本**：1.0.0  
-**根包名**：`study.niming.lite.config.center`
+**根包名**：`niming.lite.config.center`
 
 ---
 
@@ -455,7 +455,7 @@ ManagerApplication（端口 8081）
     │       ├─ redisHost / redisPort / redisPassword
     │       ├─ redisMode（standalone/sentinel，默认 standalone）
     │       ├─ sentinelMaster / sentinelNodes（哨兵模式专用）
-    │       ├─ rootKeyDir（密钥目录，按 {namespace}-{env}-root.key 命名规则存放）
+    │       ├─ namespaceRootKeyDir（密钥目录，按 {namespace}-{env}-root.key 命名规则存放）
     │       ├─ envDbMapping（Map<String,List<Integer>>，env→DB 列表映射，默认 prod→[1,2]/staging→[3]/test→[4,5]/dev→[6]）
     │       └─ resolveEnvByDb(int db)（遍历 envDbMapping 反查 env，找不到返回全局 env 兜底）
     │
@@ -667,12 +667,12 @@ java \
   --niming.lite.config.center.redis-username=${CONFIG_CENTER_REDIS_USERNAME} \
   --niming.lite.config.center.namespace=default \
   --niming.lite.config.center.env=prod \
-  --niming.lite.config.center.root-key-dir=/secure/keys
+  --niming.lite.config.center.namespace-root-key-dir=/secure/keys
 ```
 
 > `redis-username` 为可选参数，仅在 Redis 服务端启用了 ACL 多用户认证时需要配置。
 
-管理端使用 `root-key-dir` 指定密钥目录，目录下按 `{namespace}-{env}-root.key` 命名规则存放各应用的密钥文件，env 由 `resolveEnvByDb` 从 `env-db-mapping` 反查得到。
+管理端使用 `namespace-root-key-dir` 指定密钥目录，目录下按 `{namespace}-{env}-root.key` 命名规则存放各应用的密钥文件，env 由 `resolveEnvByDb` 从 `env-db-mapping` 反查得到。
 
 ### 9.9 单机模式 DB→env 反查机制（resolveEnvByDb）
 
@@ -946,13 +946,13 @@ public class AlipayClientHolder extends AbstractConfigDrivenHolder<AlipayClient>
 
 ### 14.1 RootKeyGenTool（根密钥生成）
 
-**类路径**：`study.niming.lite.config.center.security.tool.RootKeyGenTool`
+**类路径**：`niming.lite.config.center.security.tool.RootKeyGenTool`
 
 生成符合安全要求的 32 字节随机根密钥文件，自动设置文件权限为 400（仅 POSIX 系统）。
 
 ```bash
 java -cp niming-lite-config-center-security-*.jar \
-  study.niming.lite.config.center.security.tool.RootKeyGenTool \
+  niming.lite.config.center.security.tool.RootKeyGenTool \
   --output /secure/root.key
 ```
 
@@ -963,7 +963,7 @@ java -cp niming-lite-config-center-security-*.jar \
 
 ### 14.2 ConfigEncryptTool（配置加密）
 
-**类路径**：`study.niming.lite.config.center.security.tool.ConfigEncryptTool`
+**类路径**：`niming.lite.config.center.security.tool.ConfigEncryptTool`
 
 将明文加密为密文，明文通过环境变量传入，防止进程列表泄露。
 
@@ -972,7 +972,7 @@ java -cp niming-lite-config-center-security-*.jar \
 export CONFIG_PLAIN_VALUE="your-secret-value"
 
 java -cp niming-lite-config-center-security-*.jar \
-  study.niming.lite.config.center.security.tool.ConfigEncryptTool \
+  niming.lite.config.center.security.tool.ConfigEncryptTool \
   --root-key-path /secure/root.key \
   --value-env CONFIG_PLAIN_VALUE \
   --namespace my-app \
@@ -992,13 +992,13 @@ unset CONFIG_PLAIN_VALUE
 
 ### 14.3 CekRotateTool（CEK 轮换）
 
-**类路径**：`study.niming.lite.config.center.security.tool.CekRotateTool`
+**类路径**：`niming.lite.config.center.security.tool.CekRotateTool`
 
 定期轮换 CEK，自动完成新 CEK 生成、历史密文重加密。
 
 ```bash
 java -cp niming-lite-config-center-security-*.jar \
-  study.niming.lite.config.center.security.tool.CekRotateTool \
+  niming.lite.config.center.security.tool.CekRotateTool \
   --root-key-path /secure/root.key \
   --redis-host 127.0.0.1 \
   --redis-port 6379 \
