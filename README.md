@@ -53,7 +53,7 @@ flowchart TB
 
 ```xml
 <dependency>
-    <groupId>study.niming</groupId>
+    <groupId>niming</groupId>
     <artifactId>niming-lite-config-center-core</artifactId>
     <version>1.0.0</version>
 </dependency>
